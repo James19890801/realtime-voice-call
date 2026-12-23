@@ -14,7 +14,9 @@
     "url": "wss://maas.qianwenaiapi.com/api-ws/v1/live?model=qwen-audio-3.1-live",
     "frontModel": "qwen-audio-4.0-realtime-preview",
     "voice": "wulong",
-    "greetingTriggerPath": "/var/lib/voice-call/greeting-trigger.pcm"
+    "greetingTriggerPath": "/var/lib/voice-call/greeting-trigger.pcm",
+    "greetingAudioPath": "/var/lib/voice-call/greeting-audio.pcm",
+    "greetingText": "嗯，在的在的，你说，我听着呢。"
   },
   "asrThreshold": 0.2,
   "asrSilenceMs": 500,

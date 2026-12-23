@@ -90,6 +90,10 @@ export class VoiceCallLiveSession {
     this.bargeFrames = [];
     this.discardOutput = false;
     this.discardOutputUntil = 0;
+    this.seenToolCalls = new Set();
+    this.seenDelegations = new Set();
+    this.greetingTurnId = null;
+    this.greetingTimer = null;
   }
 
   async start() {
@@ -154,7 +158,7 @@ export class VoiceCallLiveSession {
     if (!apiKey) throw Object.assign(Error('live_api_key_missing'), { code: 'live_api_key_missing' });
     const WebSocketImpl = this.deps.LiveWebSocket || WebSocket;
     const ws = new WebSocketImpl(live.url || 'wss://maas.qianwenaiapi.com/api-ws/v1/live?model=qwen-audio-3.1-live', {
-      headers: { Authorization: 'Bearer ' + apiKey, 'user-agent': 'voice-call/live' },
+      headers: { Authorization: 'Bearer ' + apiKey, 'user-agent': 'aipro-voice-call/live' },
       handshakeTimeout: 8000
     });
     this.upstream = ws;
@@ -325,7 +329,7 @@ export class VoiceCallLiveSession {
     if (type === 'start') {
       if (message.greet !== false && !this.greeted && this.config.session?.greeting !== false) {
         this.greeted = true;
-        this.sendGreetingTrigger();
+        if (!this.playStaticGreeting()) this.sendGreetingTrigger();
       }
       return;
     }
@@ -333,6 +337,10 @@ export class VoiceCallLiveSession {
       const now = this.now();
       const turnId = this.assistant?.turnId || null;
       this.resetAssistantForBarge();
+      if (this.greetingTurnId) {
+        this.greetingTurnId = null;
+        if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+      }
       this.discardOutput = true;
       this.discardOutputUntil = now + 4000;
       this.playbackGuardUntil = now + 180;
@@ -347,10 +355,47 @@ export class VoiceCallLiveSession {
       this.gateEchoBaseline = 0;
       this.gateLoudFrames = 0;
       this.bargeFrames = [];
+      if (this.greetingTurnId) {
+        this.greetingTurnId = null;
+        if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+        this.setState('listening', '我在听，继续说。');
+      }
       return;
     }
     if (type === 'stop' || type === 'end') { this.close('client_hangup'); return; }
     if (type === 'ping') { this.sendJson({ type: 'pong', at: this.now() }); return; }
+  }
+
+  playStaticGreeting() {
+    const file = this.config.live?.greetingAudioPath;
+    if (!file) return false;
+    let pcm;
+    try { pcm = readFileSync(file); } catch { return false; }
+    if (!pcm.length || pcm.length % 2) return false;
+    const now = this.now();
+    const turnId = shortId('greet');
+    const text = String(this.config.live?.greetingText || '嗯，在的在的，你说，我听着呢。');
+    const durationMs = Math.ceil(pcm.length / BYTES_PER_MS_24K);
+    this.greetingTurnId = turnId;
+    this.playbackGuardUntil = now + durationMs + 600;
+    this.sendJson(withConceptMetadata({ type: 'assistant_text', turnId, text, final: true, lang: 'zh' }));
+    this.sendJson({ type: 'audio_start', turnId, sampleRate: 24000 });
+    this.setState('speaking');
+    for (let offset = 0; offset < pcm.length; offset += 7680) {
+      this.sendBinary(pcm.subarray(offset, Math.min(offset + 7680, pcm.length)));
+    }
+    this.sendJson({ type: 'audio_end', turnId });
+    if (this.greetingTimer) clearTimeout(this.greetingTimer);
+    this.greetingTimer = setTimeout(() => {
+      this.greetingTimer = null;
+      if (this.closed || this.greetingTurnId !== turnId) return;
+      this.greetingTurnId = null;
+      this.setState('listening', '我在听，继续说。');
+      this.playbackGuardUntil = Math.min(this.playbackGuardUntil || Infinity, this.now() + 220);
+    }, durationMs + 250);
+    this.greetingTimer.unref?.();
+    this.logger(JSON.stringify({ event: 'live_static_greeting', session: this.sessionId.slice(0, 12), ms: durationMs }));
+    return true;
   }
 
   sendGreetingTrigger() {
@@ -459,18 +504,13 @@ export class VoiceCallLiveSession {
     if (!pcm.length) return;
     const now = this.now();
     const voiced = pcmRms16(pcm) >= OUTPUT_VOICE_RMS;
-    if (!voiced) {
-      if (this.assistant?.audioStarted && now - this.assistant.lastOutputAt <= 450) this.sendBinary(pcm);
-      return;
-    }
-    this.finalizeUser();
-    if (!this.assistant) this.assistant = {
-      turnId: shortId('turn'), text: '', audioStarted: false, startedAt: now,
-      lastOutputAt: now, firstAudioAt: null, audioBytes: 0
-    };
-    if (!this.assistant.audioStarted) {
-      this.assistant.audioStarted = true;
-      this.assistant.firstAudioAt = now;
+    if (!this.assistant?.audioStarted) {
+      if (!voiced) return;
+      this.finalizeUser();
+      this.assistant = {
+        turnId: shortId('turn'), text: this.assistant?.text || '', audioStarted: true, startedAt: this.assistant?.startedAt || now,
+        lastOutputAt: now, firstAudioAt: now, audioBytes: 0
+      };
       this.gateStartedAt = now;
       this.gateEchoBaseline = 0;
       this.gateLoudFrames = 0;
@@ -482,10 +522,13 @@ export class VoiceCallLiveSession {
         ms: this.assistant.firstAudioAt - this.assistant.startedAt
       }));
     }
+    // Forward every chunk after audio_start to preserve timing and avoid splicing words.
     this.assistant.audioBytes += pcm.length;
-    this.assistant.lastOutputAt = now;
     this.sendBinary(pcm);
-    this.scheduleOutputEnd(600);
+    if (voiced) {
+      this.assistant.lastOutputAt = now;
+      this.scheduleOutputEnd(800);
+    }
   }
 
   resetAssistantForBarge() {
@@ -554,7 +597,9 @@ export class VoiceCallLiveSession {
     if (!item || item.type !== 'function_call') return;
     const name = String(item.name || '');
     const callId = String(item.call_id || '');
-    if (!callId) return;
+    if (!callId || this.seenToolCalls.has(callId)) return;
+    this.seenToolCalls.add(callId);
+    if (this.seenToolCalls.size > 128) this.seenToolCalls.delete(this.seenToolCalls.values().next().value);
     const args = parseJson(item.arguments || '{}') || {};
     this.toolPending++;
     this.cancelOutputEnd();
@@ -578,8 +623,14 @@ export class VoiceCallLiveSession {
 
   async handleDelegation(ev) {
     const delegationId = ev?.delegation_id;
+    const eventKey = ev?.event_id || '';
     const summary = String(ev?.summary || ev?.context?.summary || '').slice(0, 1000);
     if (!delegationId || !summary) return;
+    if (eventKey && this.seenDelegations.has(eventKey)) return;
+    if (eventKey) {
+      this.seenDelegations.add(eventKey);
+      if (this.seenDelegations.size > 128) this.seenDelegations.delete(this.seenDelegations.values().next().value);
+    }
     this.toolPending++;
     this.cancelOutputEnd();
     this.setState('thinking', '我查一下，稍等。');
@@ -648,6 +699,7 @@ export class VoiceCallLiveSession {
     for (const timer of this.timers) { try { clearTimeout(timer); clearInterval(timer); } catch {} }
     this.timers = [];
     if (this.user.timer) clearTimeout(this.user.timer);
+    if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
     this.cancelOutputEnd();
     try {
       if (this.upstream && this.upstream.readyState === WS_OPEN) {

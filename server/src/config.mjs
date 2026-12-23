@@ -136,7 +136,9 @@ export function loadConfig({ env = process.env, configPath = env.VOICE_CALL_CONF
       url: file.live?.url || env.VOICE_CALL_LIVE_URL || 'wss://maas.qianwenaiapi.com/api-ws/v1/live?model=qwen-audio-3.1-live',
       frontModel: file.live?.frontModel || env.VOICE_CALL_LIVE_MODEL || 'qwen-audio-4.0-realtime-preview',
       voice: file.live?.voice || env.VOICE_CALL_LIVE_VOICE || 'wulong',
-      greetingTriggerPath: file.live?.greetingTriggerPath || env.VOICE_CALL_LIVE_GREETING || '/var/lib/voice-call/greeting-trigger.pcm'
+      greetingTriggerPath: file.live?.greetingTriggerPath || env.VOICE_CALL_LIVE_GREETING || '/var/lib/voice-call/greeting-trigger.pcm',
+      greetingAudioPath: file.live?.greetingAudioPath || env.VOICE_CALL_LIVE_GREETING_AUDIO || '/var/lib/voice-call/greeting-audio.pcm',
+      greetingText: file.live?.greetingText || '嗯，在的在的，你说，我听着呢。'
     },
     aiproAuth: {
       enabled: file.aiproAuth?.enabled !== false,

@@ -80,6 +80,7 @@ test('Live session proxies audio, transcripts and tool calls', async (t) => {
 
   const call = { type: 'session.event', event: { type: 'response.output_item.added', item: { type: 'function_call', name: 'ask_aipro', call_id: 'call_1', arguments: '{"question":"查一下当前报名人数"}' } } };
   upstream.emit('message', JSON.stringify(call));
+  upstream.emit('message', JSON.stringify(call));
   assert.equal(await waitFor(() => upstream.sent.some(item => item.type === 'session.item.create' && item.item?.type === 'function_call_output')), true);
   const result = upstream.sent.find(item => item.type === 'session.item.create');
   assert.equal(result.item.call_id, 'call_1');

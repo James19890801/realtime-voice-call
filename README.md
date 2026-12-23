@@ -137,6 +137,7 @@
 限制：
 - **不支持 CosyVoice 自定义音色 ID，也不支持 Qwen 多语言 TTS 音色**。尝试传入会返回 `Unsupported value ... for 'session.voice'`。
 - 实测小语种表现不均衡：英语较完整；法语可能被 VAD 截断；日语口音明显；印尼语文本正确但语音发音不自然，ASR 会把输出识别成中文谐音。
+- 开场白建议使用 `live.greetingAudioPath` 固定音频而不是让 Live 临时生成：实测 Live 对合成触发词的短开场偶尔出现拼接/破音，固定音频可保证每次开场音色和清晰度一致。
 - 服务端需要额外做“播报期间输入闸门”来对抗手机外放回声，否则会出现自己听见自己、无限循环。
 
 ### 2. Cascade 非全双工（`voiceEngine: "cascade"`）
@@ -511,7 +512,9 @@ curl http://127.0.0.1:18780/voice-call/health
 | `live.url` | Live WebSocket 地址 |
 | `live.frontModel` | 前台模型，默认 `qwen-audio-4.0-realtime-preview` |
 | `live.voice` | Live 系统音色，如 `wulong` |
-| `live.greetingTriggerPath` | 开场音频 PCM 文件路径（16k/单声道） |
+| `live.greetingTriggerPath` | 回退用开场触发词 PCM 路径（16k/单声道） |
+| `live.greetingAudioPath` | 固定清晰开场白 PCM 路径（24k/单声道），推荐；避免 Live 临时生成开场音频出现拼接/杂音 |
+| `live.greetingText` | 固定开场白字幕文本 |
 | `ttsRate` | TTS 语速倍率，默认 1.3 |
 | `ttsVoiceMode` | `clone` 或 `design` |
 | `ttsDesignVoiceModel` | `cosyvoice-v3.5-plus` |
@@ -755,6 +758,38 @@ api scope is not declared in the privacy agreement
 - [ ] 服务端健康检查 `ok: true, configured: true`；
 - [ ] 记录小程序版本号、服务端 release/SHA256、回滚版本和备份路径；
 - [ ] 如需回滚：先回滚服务端或小程序版本，再验证登录与通话。
+
+## 扩展：PSTN / 电话拨号接入（规划）
+
+通过真实电话号码拨入并和数字人通话，技术上可行，且本项目的协议边界已经预留：电话接入层只需把运营商/CPaaS 的媒体流转换成现有的 16kHz PCM + JSON 控制事件，再复用 `live-session.mjs` 或 `call-session.mjs`。
+
+典型链路：
+
+```text
+手机/固话 → 运营商 PSTN → SIP 中继 / 云呼叫中心 / CPaaS
+         → SIP RTP 或 WebSocket 媒体流
+         → PSTN 适配器（G.711 8kHz ↔ PCM16 16kHz、DTMF、通话事件）
+         → 现有语音网关（Live 或 Cascade）
+```
+
+需要补齐的工作：
+
+1. **接入号码与资质**
+   - 中国大陆固话/400/95 号码通常需要企业主体、实名、增值电信/呼叫中心资质或运营商审批；个人主体通常难以直接开通公众拨入号码。
+   - 可先选择支持双向媒体流的云呼叫中心/CPaaS，或使用国际 DID（Twilio/Telnyx 等）做技术验证；国内正式号码需按运营商与平台合规要求办理。
+   - 如果只做内部测试，可以先用 SIP 软电话 + 自建 FreeSWITCH/Asterisk 验证全链路。
+2. **PSTN 媒体适配器**
+   - 编解码：PSTN 常见 G.711 A-law/μ-law 8kHz；本项目需要 16kHz PCM 上行、24kHz PCM 下行，需要转码与重采样。
+   - 协议：支持 SIP/RTP 或 CPaaS Media Streams WebSocket；处理呼入、振铃、接通、DTMF、挂断、转接与超时。
+   - 鉴权：电话入口不能只凭来电号码继承个人档案；如需个人数据，应通过短信验证码/绑定码等方式验证，或限制为公开信息问答。
+   - 延迟与回声：PSTN 侧通常带基础回声消除，但手机外放仍可能产生回声；继续沿用服务端闸门与尾音保护。
+   - 窄带影响：8kHz 电话音质会降低 ASR 与 TTS 听感；多语言准确性优先建议 Cascade，中文实时感优先可测试 Live。
+3. **合规与运营**
+   - 开场明确告知对方为 AI 语音服务，遵守当地录音/隐私/反骚扰与营销外呼规定。
+   - 对拨入/拨出做限流、黑名单、频次控制、账单保护与异常告警。
+   - 通话录音与转写如需保存，应单独取得同意并设置加密/保留期限。
+
+当前仓库未包含 PSTN 适配器代码（因为需要具体运营商/CPaaS 账号与媒体协议）。拿到号码与 CPaaS 文档后，可以在 `server/` 外新增 `pstn-adapter/`，调用同一套会话协议接入。
 
 ## 已知限制与后续方向
 
