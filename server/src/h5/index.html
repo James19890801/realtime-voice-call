@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>与小詹对话</title>
+  <link rel="stylesheet" href="./call.css">
+</head>
+<body>
+  <main class="call-shell" id="callShell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">詹</div>
+        <div>
+          <div class="brand-title">与小詹对话</div>
+          <div class="brand-sub">AI流程解决方案顾问</div>
+        </div>
+      </div>
+      <div class="status-pill" id="statusPill" data-state="idle">
+        <span class="dot"></span><span id="statusText">未开始</span>
+      </div>
+    </header>
+
+    <section class="stage">
+      <div class="orb" id="orb" data-state="idle">
+        <div class="orb-ring ring-a"></div>
+        <div class="orb-ring ring-b"></div>
+        <div class="orb-core"><span>詹</span></div>
+      </div>
+      <div class="timer" id="timer">00:00</div>
+      <div class="hint" id="hint">点击下方电话按钮，戴上耳机体验更自然，随时插话就能打断我。</div>
+    </section>
+
+    <section class="captions" id="captions" aria-live="polite">
+      <div class="caption user" id="userCaption" hidden><span class="who">你</span><p></p></div>
+      <div class="caption assistant" id="assistantCaption" hidden><span class="who">小詹 · AI 生成</span><p></p></div>
+    </section>
+
+    <section class="join-panel" id="joinPanel">
+      <div class="dial-wrap">
+        <span class="dial-ring ring-a"></span>
+        <span class="dial-ring ring-b"></span>
+        <button class="dial-btn" id="startBtn" type="button" aria-label="拨打小詹">
+          <svg class="dial-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dial-caption" id="startBtnText">拨打小詹</div>
+      <a class="hub-link" id="hubLink" hidden href="/">去 AI 学习中心登录</a>
+      <p class="error-text" id="errorText" role="alert"></p>
+    </section>
+
+    <section class="controls" id="controls" hidden>
+      <button class="circle-btn ghost" id="muteBtn" type="button" aria-label="静音">
+        <span class="icon">🎙</span><span class="label">静音</span>
+      </button>
+      <button class="circle-btn danger" id="hangupBtn" type="button" aria-label="挂断">
+        <span class="icon">✕</span><span class="label">挂断</span>
+      </button>
+      <button class="circle-btn accent" id="interruptBtn" type="button" aria-label="打断">
+        <span class="icon">✋</span><span class="label">打断</span>
+      </button>
+    </section>
+
+    <footer class="footnote">
+      语音由 AI 生成，仅用于公开知识与一般交流；涉及个人数据请在微信里找小詹。
+    </footer>
+  </main>
+  <script src="./call.js" defer></script>
+</body>
+</html>

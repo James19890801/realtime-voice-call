@@ -1,0 +1,8 @@
+{
+  "navigationStyle": "custom",
+  "navigationBarTitleText": "与小詹对话",
+  "navigationBarBackgroundColor": "#060a12",
+  "navigationBarTextStyle": "white",
+  "disableScroll": true,
+  "backgroundColor": "#060a12"
+}

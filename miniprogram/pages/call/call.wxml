@@ -1,0 +1,255 @@
+<view class="page">
+  <view class="ambient ambient-a"></view>
+  <view class="ambient ambient-b"></view>
+  <view class="ambient ambient-c"></view>
+
+  <view class="topbar" style="padding-top: {{navTop}}px; padding-right: {{navPaddingRight}}px; height: {{navTop + navHeight}}px;">
+    <view class="brand">
+      <view class="brand-dot brand-dot-{{state}}"></view>
+      <view class="brand-copy">
+        <text class="brand-name">与小詹对话</text>
+        <text class="brand-sub">AI流程解决方案顾问</text>
+      </view>
+    </view>
+    <view class="account {{inCall ? 'is-in-call' : ''}}" wx:if="{{!needLogin}}">
+      <text class="account-name">{{loggedInName}}</text>
+      <text class="account-switch" wx:if="{{!inCall}}" bindtap="switchAccount">切换</text>
+    </view>
+  </view>
+
+  <scroll-view scroll-y class="gate-scroll" enhanced show-scrollbar="{{false}}" wx:if="{{needLogin}}">
+    <view class="gate-view">
+      <view class="gate-hero">
+        <view class="mini-cat">
+          <view class="mini-cat-aura"></view>
+          <view class="mini-cat-frame">
+            <image class="mini-cat-img" src="/assets/cat.png" mode="aspectFill" />
+          </view>
+        </view>
+        <text class="gate-title">你好，我是小詹</text>
+        <text class="gate-sub">随时开口，随时打断，像打电话一样自然</text>
+      </view>
+      <view class="gate-card">
+        <view class="field">
+          <text class="field-label">姓名</text>
+          <input class="field-input" value="{{nameInput}}" maxlength="30" cursor-spacing="24" placeholder="请输入中文全名" placeholder-style="color: rgba(248,250,252,0.28)" bindinput="onNameInput" />
+        </view>
+        <view class="field">
+          <text class="field-label">手机号</text>
+          <input class="field-input" type="number" value="{{phoneInput}}" maxlength="11" cursor-spacing="24" placeholder="请输入 11 位手机号" placeholder-style="color: rgba(248,250,252,0.28)" bindinput="onPhoneInput" />
+        </view>
+        <view class="consent-row" bindtap="toggleConsent">
+          <view class="consent-box {{consent ? 'on' : ''}}">
+            <view class="consent-tick" wx:if="{{consent}}"></view>
+          </view>
+          <text class="consent-text">我同意学习中心保存姓名和手机号，用于登录并校验学习权限</text>
+        </view>
+        <button class="primary-pill" disabled="{{verifying}}" bindtap="loginAndVerify">
+          {{verifying ? '正在验证…' : '登录并进入'}}
+        </button>
+        <text class="error-text" wx:if="{{errorText}}">{{errorText}}</text>
+      </view>
+      <text class="footnote">语音由 AI 生成 · 仅用于公开知识与一般交流</text>
+    </view>
+  </scroll-view>
+
+  <scroll-view scroll-y class="gate-scroll" enhanced show-scrollbar="{{false}}" wx:elif="{{unpaid}}">
+    <view class="gate-view">
+      <view class="gate-hero">
+        <view class="mini-cat mini-cat-warm">
+          <view class="mini-cat-aura"></view>
+          <view class="mini-cat-frame">
+            <image class="mini-cat-img" src="/assets/cat.png" mode="aspectFill" />
+          </view>
+        </view>
+        <text class="gate-title">开通后即可通话</text>
+        <text class="gate-sub">{{loggedInName}}，当前账号尚未开通付费学习权限</text>
+      </view>
+      <view class="gate-card">
+        <view class="pay-benefit">
+          <text class="pay-title">与小詹实时语音对话</text>
+          <text class="pay-desc">报名 AI 私塾试听后即可开通，随时提问、随时打断。</text>
+        </view>
+        <button class="primary-pill" bindtap="copyEnrollLink">复制报名链接</button>
+        <button class="ghost-pill" disabled="{{verifying}}" bindtap="retryVerify">
+          {{verifying ? '正在验证…' : '我已报名，重新验证'}}
+        </button>
+        <text class="pay-url" selectable="true">{{enrollUrl}}</text>
+        <text class="error-text" wx:if="{{errorText}}">{{errorText}}</text>
+      </view>
+      <text class="footnote">报名后使用同一姓名和手机号登录即可</text>
+    </view>
+  </scroll-view>
+
+  <view class="voice-view {{muted ? 'is-muted' : ''}} {{interruptedFlash ? 'is-flash' : ''}}" wx:else>
+    <view class="voice-stage">
+      <view class="status-chip status-{{state}} {{muted ? 'status-muted' : ''}}">
+        <view class="status-glyph">
+          <view class="status-wave" wx:if="{{!muted && (state === 'listening' || state === 'speaking')}}">
+            <view class="sw-bar"></view>
+            <view class="sw-bar"></view>
+            <view class="sw-bar"></view>
+          </view>
+          <view class="status-dots" wx:elif="{{!muted && state === 'thinking'}}">
+            <view class="sd-dot"></view>
+            <view class="sd-dot"></view>
+            <view class="sd-dot"></view>
+          </view>
+          <view class="status-dot" wx:else></view>
+        </view>
+        <text class="status-text">{{muted ? '已静音' : stateLabel}}</text>
+      </view>
+      <view class="cat-wrap cat-{{state}}">
+        <view class="cat-orbit"></view>
+        <view class="cat-warm-backglow"></view>
+        <view class="cat-aura"></view>
+        <view class="cat-ring ring-one"></view>
+        <view class="cat-ring ring-two"></view>
+        <view class="cat-shadow"></view>
+        <view class="cat-frame" style="transform: scale({{orbScale}});">
+          <view class="cat-frame-inner">
+            <image class="cat-img" src="/assets/cat.png" mode="aspectFill" />
+            <image wx:if="{{!catAnimFailed}}" class="cat-img cat-anim" src="/assets/cat-dance.webp" mode="aspectFill" binderror="onCatAnimError" />
+            <view class="cat-vignette"></view>
+          </view>
+        </view>
+      </view>
+      <view class="timer-row {{inCall ? '' : 'timer-idle'}} {{muted ? 'timer-muted' : ''}}">
+        <view class="timer-dot" wx:if="{{inCall}}"></view>
+        <text class="timer">{{inCall ? timerText : (ended ? timerText : '随时开口 · 随时打断')}}</text>
+        <text class="muted-tag" wx:if="{{muted}}">麦克风已关</text>
+      </view>
+      <view class="hint">{{hint}}</view>
+      <view class="caption-area">
+        <scroll-view class="caption-scroll" scroll-y enhanced scroll-with-animation scroll-top="{{captionScrollTop}}" show-scrollbar="{{false}}" bindtouchstart="onCaptionTouchStart" wx:if="{{userText || assistantText}}">
+          <view class="caption user {{userPartial ? 'is-partial' : ''}}" wx:if="{{userText}}">
+            <view class="caption-meta">
+              <text class="who">你</text>
+            </view>
+            <view class="bubble user-bubble">
+              <text>{{userText}}</text>
+              <text class="asr-cursor" wx:if="{{userPartial}}"></text>
+            </view>
+          </view>
+          <view class="caption assistant caption-enter {{assistantTurnId && assistantTurnId === speakingTurnId ? 'is-live' : ''}}" wx:if="{{assistantText}}" data-turn="{{assistantTurnId}}">
+            <view class="caption-meta">
+              <view class="who-group">
+                <view class="who-dot"></view>
+                <text class="who">小詹 · AI 生成</text>
+              </view>
+              <view class="concept-entry {{showConceptGuide ? 'is-guide' : ''}}" wx:if="{{turnConcepts.length > 0}}" bindtap="openTurnConcepts" hover-class="concept-entry-press">
+                <text class="concept-entry-star">✦</text>
+                <text class="concept-entry-text">{{showConceptGuide ? '轻点亮词看详解' : (turnConcepts.length + ' 个概念')}}</text>
+              </view>
+            </view>
+            <view class="bubble assistant-bubble" wx:if="{{assistantSegments.length > 0}}">
+              <block wx:for="{{assistantSegments}}" wx:key="key">
+                <text wx:if="{{item.type === 'text'}}">{{item.text}}</text>
+                <text wx:else class="concept-token {{item.isFirstSeen ? 'is-lit' : 'is-repeat'}} {{item.isViewed ? 'is-viewed' : ''}} {{activeConceptId === item.id ? 'is-active' : ''}}" style="{{item.isFirstSeen ? ('animation-delay:' + item.sparkDelayMs + 'ms;') : ''}}" data-id="{{item.id}}" bindtap="onConceptTap">{{item.text}}<text wx:if="{{item.isFirstSeen && !item.isViewed}}" class="concept-spark-dot">✦</text></text>
+              </block>
+            </view>
+            <view class="bubble assistant-bubble" wx:else>
+              <text>{{assistantText}}</text>
+            </view>
+          </view>
+          <view class="caption-sentinel"></view>
+        </scroll-view>
+        <view class="caption-empty" wx:if="{{!userText && !assistantText}}">
+          <text class="caption-slogan">把小詹装进口袋 · 随时开口 · 随时打断</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="dock">
+      <view class="start-wrap" wx:if="{{!inCall}}">
+        <view class="dial-wrap {{starting ? 'dialing' : ''}}" bindtap="startCall" hover-class="dial-press">
+          <view class="dial-ring ring-a"></view>
+          <view class="dial-ring ring-b"></view>
+          <view class="dial-button">
+            <image class="dial-icon" src="/assets/phone.png" mode="aspectFit" />
+          </view>
+        </view>
+        <text class="dial-text">{{starting ? '正在拨号…' : (ended ? '再打一次' : '拨打小詹')}}</text>
+        <text class="dock-error" wx:if="{{errorText}}">{{errorText}}</text>
+      </view>
+      <view class="call-dock" wx:else>
+        <view class="dock-action {{muted ? 'active' : ''}}" bindtap="toggleMute" hover-class="dock-press" hover-stay-time="80">
+          <view class="dock-circle">
+            <view class="ic-mic">
+              <view class="ic-mic-head"></view>
+              <view class="ic-mic-stem"></view>
+              <view class="ic-mic-slash" wx:if="{{muted}}"></view>
+            </view>
+          </view>
+          <text class="dock-label">{{muted ? '已静音' : '静音'}}</text>
+        </view>
+        <view class="dock-action" bindtap="hangup" hover-class="dock-press" hover-stay-time="80">
+          <view class="dock-circle danger">
+            <image class="dock-hangup-icon" src="/assets/phone.png" mode="aspectFit" />
+          </view>
+          <text class="dock-label">挂断</text>
+        </view>
+        <view class="dock-action {{canInterrupt ? '' : 'dim'}}" bindtap="interrupt" hover-class="dock-press" hover-stay-time="80">
+          <view class="dock-circle {{canInterrupt ? 'is-interruptible' : ''}}">
+            <view class="ic-wave">
+              <view class="ic-wave-bar b1"></view>
+              <view class="ic-wave-bar b2"></view>
+              <view class="ic-wave-bar b3"></view>
+            </view>
+          </view>
+          <text class="dock-label">打断</text>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view class="concept-mask {{conceptSheetVisible ? 'is-open' : ''}}" wx:if="{{conceptSheetMounted}}" bindtap="closeConceptSheet">
+    <view class="concept-sheet {{conceptSheetVisible ? 'is-open' : ''}}" catchtap="noop">
+      <view class="sheet-handle"></view>
+      <scroll-view class="concept-tabs" scroll-x enable-flex show-scrollbar="{{false}}" wx:if="{{sheetConceptList.length > 1}}">
+        <view class="concept-tabs-row">
+          <view wx:for="{{sheetConceptList}}" wx:key="id" class="concept-tab {{activeConcept && activeConcept.id === item.id ? 'is-current' : ''}}" data-id="{{item.id}}" bindtap="switchSheetConcept">
+            <text>{{item.term}}</text>
+          </view>
+        </view>
+      </scroll-view>
+      <view class="concept-header" wx:if="{{activeConcept}}">
+        <view class="concept-title-wrap">
+          <text class="concept-category">{{activeConcept.category || '核心概念'}}</text>
+          <view class="concept-term-row">
+            <text class="concept-term">{{activeConcept.term}}</text>
+            <text class="concept-matched" wx:if="{{activeConcept.matched && activeConcept.matched !== activeConcept.term}}">文中提及「{{activeConcept.matched}}」</text>
+          </view>
+        </view>
+        <view class="concept-close" bindtap="closeConceptSheet" hover-class="dock-press">
+          <view class="concept-close-x"></view>
+        </view>
+      </view>
+      <view class="concept-body" wx:if="{{activeConcept}}">
+        <text class="concept-definition" user-select="{{true}}">{{activeConcept.definition}}</text>
+        <view class="concept-analogy" wx:if="{{activeConcept.analogy}}">
+          <text class="concept-analogy-tag">打个比方</text>
+          <text class="concept-analogy-text" user-select="{{true}}">{{activeConcept.analogy}}</text>
+        </view>
+      </view>
+      <view class="concept-footer" wx:if="{{activeConcept}}">
+        <view class="concept-source">
+          <view class="concept-source-dot"></view>
+          <text>{{activeConcept.sourceLabel || 'AI 私塾标准术语库 · 已校对'}}</text>
+        </view>
+        <text class="concept-copy" bindtap="copyActiveConcept">复制笔记</text>
+      </view>
+    </view>
+  </view>
+  <view class="sheet-mask" wx:if="{{showPermissionSheet}}" bindtap="dismissPermissionSheet">
+    <view class="sheet" catchtap="noop">
+      <view class="sheet-handle"></view>
+      <text class="sheet-title">需要麦克风权限</text>
+      <text class="sheet-text">{{permissionHint}}</text>
+      <button class="primary-pill" wx:if="{{permissionAction === 'settings'}}" open-type="openSetting" bindopensetting="onOpenSetting">打开权限设置</button>
+      <button class="primary-pill" wx:elif="{{permissionAction === 'system'}}" bindtap="openSystemSetting">打开系统设置</button>
+      <button class="primary-pill" wx:elif="{{permissionAction === 'privacy'}}" bindtap="retryPrivacyPermission">重新授权</button>
+      <text class="sheet-tip" wx:if="{{permissionSubHint}}">{{permissionSubHint}}</text>
+      <text class="sheet-cancel" bindtap="dismissPermissionSheet">取消</text>
+    </view>
+  </view>
+</view>

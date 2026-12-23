@@ -1,0 +1,200 @@
+:root {
+  --bg: #0f1720;
+  --bg-soft: #17222e;
+  --panel: rgba(255, 255, 255, 0.05);
+  --line: rgba(255, 255, 255, 0.1);
+  --text: #f4f7fb;
+  --muted: #93a4b8;
+  --accent: #59e3c1;
+  --accent-strong: #2fc9a4;
+  --danger: #ff6b6b;
+  --warn: #ffc56d;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background:
+    radial-gradient(900px 520px at 50% -10%, rgba(89, 227, 193, 0.16), transparent 60%),
+    radial-gradient(700px 420px at 85% 110%, rgba(72, 132, 255, 0.14), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  display: flex;
+  justify-content: center;
+  min-height: 100dvh;
+}
+
+button { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+.call-shell {
+  width: min(100%, 520px);
+  min-height: 100dvh;
+  padding: max(18px, env(safe-area-inset-top)) 20px max(18px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark {
+  width: 38px; height: 38px; border-radius: 12px;
+  background: linear-gradient(145deg, var(--accent), #3b82f6);
+  color: #06201a; font-weight: 800; font-size: 18px;
+  display: grid; place-items: center;
+  box-shadow: 0 8px 24px rgba(47, 201, 164, 0.25);
+}
+.brand-title { font-size: 16px; font-weight: 700; letter-spacing: 0.01em; }
+.brand-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+.status-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 11px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line);
+  font-size: 12px; color: var(--muted); white-space: nowrap;
+}
+.status-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.status-pill[data-state="listening"] .dot,
+.status-pill[data-state="ready"] .dot { background: var(--accent); box-shadow: 0 0 0 4px rgba(89, 227, 193, 0.16); }
+.status-pill[data-state="thinking"] .dot { background: var(--warn); animation: blink 1s infinite; }
+.status-pill[data-state="speaking"] .dot { background: #78a6ff; animation: blink 1s infinite; }
+.status-pill[data-state="ended"] .dot { background: var(--danger); }
+@keyframes blink { 50% { opacity: 0.3; } }
+
+.stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 250px; }
+.orb { position: relative; width: 168px; height: 168px; display: grid; place-items: center; }
+.orb-ring {
+  position: absolute; inset: 0; border-radius: 50%;
+  border: 1px solid rgba(89, 227, 193, 0.25);
+  opacity: 0; transform: scale(0.86);
+}
+.orb[data-state="speaking"] .orb-ring,
+.orb[data-state="listening"] .orb-ring { animation: pulse 2.2s ease-out infinite; }
+.orb[data-state="speaking"] .ring-b { animation-delay: 0.9s; }
+.orb[data-state="thinking"] .orb-ring { opacity: 0.6; animation: breathe 1.4s ease-in-out infinite; }
+@keyframes pulse {
+  0% { opacity: 0.65; transform: scale(0.84); }
+  100% { opacity: 0; transform: scale(1.28); }
+}
+@keyframes breathe { 50% { transform: scale(1.05); opacity: 0.25; } }
+
+.orb-core {
+  width: 118px; height: 118px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: radial-gradient(circle at 32% 28%, #b8fff0, #4fdcbd 38%, #2563eb 100%);
+  box-shadow: 0 18px 50px rgba(37, 99, 235, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+  transition: transform 0.25s ease, filter 0.25s ease;
+}
+.orb-core span { font-size: 42px; font-weight: 800; color: #06231d; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35); }
+.orb[data-state="speaking"] .orb-core { transform: scale(1.06); filter: saturate(1.2); }
+.orb[data-state="thinking"] .orb-core { animation: breatheCore 1.6s ease-in-out infinite; }
+@keyframes breatheCore { 50% { transform: scale(0.96); filter: brightness(0.88); } }
+.orb[data-state="idle"] .orb-core, .orb[data-state="ended"] .orb-core { filter: grayscale(0.35) brightness(0.8); }
+
+.timer { font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 600; letter-spacing: 0.04em; }
+.hint { font-size: 13px; color: var(--muted); text-align: center; max-width: 340px; line-height: 1.6; }
+
+.captions { display: flex; flex-direction: column; gap: 10px; min-height: 74px; }
+.caption {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 11px 13px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--line);
+  animation: rise 0.2s ease;
+}
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.caption .who { flex: none; font-size: 11px; color: var(--muted); padding-top: 2px; }
+.caption p { margin: 0; font-size: 14px; line-height: 1.65; word-break: break-word; }
+.caption.user p { color: #d9e2ee; }
+.caption.assistant { border-color: rgba(89, 227, 193, 0.26); background: rgba(89, 227, 193, 0.08); }
+.caption.assistant p { color: #eafff9; }
+
+.join-panel { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.dial-wrap { position: relative; width: 104px; height: 104px; display: grid; place-items: center; }
+.dial-ring {
+  position: absolute; inset: 12px; border-radius: 50%;
+  border: 1px solid rgba(52, 211, 153, 0.55); opacity: 0; pointer-events: none;
+}
+.dial-wrap.dialing .dial-ring { animation: dialPulse 1.8s ease-out infinite; }
+.dial-wrap.dialing .ring-b { animation-delay: 0.9s; }
+@keyframes dialPulse {
+  0% { opacity: 0.55; transform: scale(0.92); }
+  100% { opacity: 0; transform: scale(1.38); }
+}
+.dial-btn {
+  position: relative; width: 88px; height: 88px; border-radius: 50%; border: 0; cursor: pointer;
+  display: grid; place-items: center; color: #ffffff;
+  background: linear-gradient(145deg, #34d399, #0ea5e9);
+  box-shadow: 0 16px 40px rgba(16, 185, 129, 0.34), inset 0 3px 12px rgba(255, 255, 255, 0.26);
+  transition: transform 0.14s ease, filter 0.2s ease, opacity 0.15s ease;
+}
+.dial-btn:active { transform: scale(0.95); }
+.dial-btn:disabled { opacity: 0.55; cursor: default; }
+.dial-wrap.dialing .dial-btn { animation: dialBreathe 1.2s ease-in-out infinite; }
+@keyframes dialBreathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.05); } }
+.dial-icon { width: 42px; height: 42px; }
+.dial-caption { font-size: 14px; color: #cbd5e1; letter-spacing: 0.04em; }
+.hub-link { width: 100%; }
+.code-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.code-field input {
+  height: 44px; border-radius: 12px; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06); color: var(--text);
+  padding: 0 12px; font-size: 15px; outline: none;
+}
+.code-field input:focus { border-color: rgba(89, 227, 193, 0.6); }
+
+.primary-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 52px; border-radius: 16px; border: 0; cursor: pointer;
+  background: linear-gradient(135deg, var(--accent), #3b82f6);
+  color: #04241e; font-size: 16px; font-weight: 700;
+  box-shadow: 0 14px 34px rgba(47, 201, 164, 0.28);
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.primary-btn:active { transform: scale(0.985); }
+.primary-btn:disabled { opacity: 0.55; cursor: default; }
+.error-text { min-height: 18px; margin: 0; font-size: 12px; color: #ff9a9a; text-align: center; }
+.hub-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 42px; border-radius: 12px; text-decoration: none;
+  border: 1px solid rgba(89, 227, 193, 0.35); background: rgba(89, 227, 193, 0.08);
+  color: #c9fff3; font-size: 14px; font-weight: 600;
+}
+.ghost-btn {
+  height: 40px; border-radius: 12px; cursor: pointer;
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
+  font-size: 13px;
+}
+.ghost-btn:active { background: rgba(255, 255, 255, 0.06); }
+.bind-box {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 12px; border-radius: 14px;
+  border: 1px solid rgba(89, 227, 193, 0.3); background: rgba(89, 227, 193, 0.08);
+  font-size: 12px; color: #bfe9df; text-align: center;
+}
+.bind-box strong { font-size: 26px; letter-spacing: 0.28em; color: #eafff9; font-variant-numeric: tabular-nums; }
+.bind-expire { color: var(--muted); font-size: 11px; }
+
+.controls { display: flex; align-items: center; justify-content: center; gap: 22px; padding-top: 4px; }
+.circle-btn {
+  width: 68px; height: 68px; border-radius: 50%; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.circle-btn .icon { font-size: 19px; line-height: 1; }
+.circle-btn .label { font-size: 11px; color: var(--muted); }
+.circle-btn:active { transform: scale(0.94); }
+.circle-btn.accent { background: rgba(89, 227, 193, 0.16); border-color: rgba(89, 227, 193, 0.35); }
+.circle-btn.danger { background: rgba(255, 107, 107, 0.16); border-color: rgba(255, 107, 107, 0.35); }
+.circle-btn.active { background: rgba(255, 197, 109, 0.18); border-color: rgba(255, 197, 109, 0.4); }
+
+.footnote { font-size: 11px; color: rgba(147, 164, 184, 0.7); text-align: center; line-height: 1.6; }
+
+@media (max-height: 700px) {
+  .orb { width: 132px; height: 132px; }
+  .orb-core { width: 92px; height: 92px; }
+  .orb-core span { font-size: 34px; }
+  .stage { min-height: 190px; gap: 8px; }
+}

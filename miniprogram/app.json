@@ -1,0 +1,24 @@
+{
+  "pages": [
+    "pages/call/call"
+  ],
+  "window": {
+    "navigationBarTitleText": "与小詹对话",
+    "navigationBarBackgroundColor": "#0f1720",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#0f1720",
+    "backgroundTextStyle": "light"
+  },
+  "networkTimeout": {
+    "request": 15000,
+    "connectSocket": 15000
+  },
+  "style": "v2",
+  "__usePrivacyCheck__": false,
+  "permission": {
+    "scope.record": {
+      "desc": "用于与小詹进行实时语音对话"
+    }
+  },
+  "sitemapLocation": "sitemap.json"
+}

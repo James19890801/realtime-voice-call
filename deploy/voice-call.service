@@ -1,0 +1,28 @@
+[Unit]
+Description=AIPRO Voice Call realtime bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=voice-call
+Group=voice-call
+WorkingDirectory=/opt/voice-call/current
+Environment=VOICE_CALL_CONFIG=/etc/voice-call/config.json
+EnvironmentFile=/etc/voice-call/voice-call.env
+ExecStart=/usr/bin/node /opt/voice-call/current/src/server.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/voice-call
+UMask=0077
+MemoryMax=256M
+TasksMax=96
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
