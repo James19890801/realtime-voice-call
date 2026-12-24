@@ -12,7 +12,7 @@ import {
 } from './echo.mjs';
 import { needsQcaAgent } from './voice-route.mjs';
 import { withConceptMetadata } from './glossary.mjs';
-import { isExplicitDrawRequest } from './visual-planner.mjs';
+import { isExplicitDrawRequest, isExplicitClearVisualRequest, isVisualBackRequest, isVisualTopicSwitch } from './visual-planner.mjs';
 import { sanitizePersonaForVoice, buildVoiceVisualRules, detectRedirectOrRefusal } from './voice-prompts.mjs';
 
 const WS_OPEN = 1;
@@ -131,6 +131,8 @@ export class VoiceCallSession {
     this.transcript = [];
     this.visualController = null;
     this.currentVisual = null;
+    this.currentVisualPayload = null;
+    this.visualStack = [];
     this.historySummary = '';
     this.lastLanguage = 'zh';
     this.languagePreference = null;
@@ -275,6 +277,68 @@ export class VoiceCallSession {
     });
   }
 
+  visualSummary(visual) {
+    return {
+      template: visual.template || '',
+      kind: visual.kind,
+      kindLabel: visual.kindLabel || '',
+      title: visual.title || '',
+      items: Array.isArray(visual.slots?.items) ? visual.slots.items.slice(0, 9).map(item => ({ label: item.label, detail: item.detail || item.sub || '', metric: item.metric || '', role: item.role, stage: item.stage, kind: item.kind })) : [],
+      roles: Array.isArray(visual.slots?.roles) ? visual.slots.roles.slice(0, 6).map(role => ({ id: role.id, label: role.label, type: role.type })) : [],
+      phases: Array.isArray(visual.slots?.phases) ? visual.slots.phases.slice(0, 4).map(phase => ({ id: phase.id, label: phase.label })) : [],
+      people: Array.isArray(visual.slots?.blocks?.people) ? visual.slots.blocks.people.slice(0, 10).map(person => ({ id: person.id, name: person.name || '', role: person.role || '', tag: person.tag || '', avatar: person.avatar || 'neutral', maturity: person.maturity || '待评估', contact: person.contact || '首次接触' })) : [],
+      path: Array.isArray(visual.path) ? visual.path.slice(0, 4) : [],
+      rootTitle: visual.rootTitle || visual.title || '',
+      focus: visual.focus || null,
+      action: visual.action || ''
+    };
+  }
+
+  clearVisual(reason) {
+    try { this.visualController?.abort(); } catch {}
+    this.visualController = null;
+    this.currentVisual = null;
+    this.currentVisualPayload = null;
+    this.visualStack = [];
+    this.sendJson({ type: 'visual_payload', turnId: shortId('vis'), visual: { kind: 'none', explicit: true, clear: true, reason: reason || 'clear', source: 'model' } });
+  }
+
+  restoreVisualParent() {
+    if (this.closed || !this.visualStack.length) return false;
+    try { this.visualController?.abort(); } catch {}
+    this.visualController = null;
+    const parent = this.visualStack.pop();
+    this.currentVisual = parent.summary;
+    this.currentVisualPayload = parent.payload;
+    const restored = Object.assign({}, parent.payload, { restore: true });
+    this.sendJson({ type: 'visual_payload', turnId: shortId('vis'), visual: restored });
+    this.logger(JSON.stringify({ event: 'visual_restored_parent', session: this.sessionId.slice(0, 12), template: restored.template || '' }));
+    return true;
+  }
+
+  sendVisualPayload(turnId, visual) {
+    if (this.closed || !visual) return;
+    if (visual.kind === 'none' && !visual.clear) return;
+    if (visual.kind === 'none' && visual.clear) {
+      this.currentVisual = null;
+      this.currentVisualPayload = null;
+      this.visualStack = [];
+    } else if (visual.kind && visual.kind !== 'none') {
+      const drilldown = visual.action === 'drilldown' || visual.focus?.mode === 'drilldown';
+      const newRoot = visual.action === 'new_topic' || !this.currentVisual || !this.currentVisualPayload;
+      if (drilldown && this.currentVisual && this.currentVisualPayload) {
+        this.visualStack.push({ summary: this.currentVisual, payload: this.currentVisualPayload });
+        if (this.visualStack.length > 5) this.visualStack.shift();
+      } else if (newRoot) {
+        this.visualStack = [];
+      }
+      this.currentVisual = this.visualSummary(visual);
+      this.currentVisualPayload = visual;
+    }
+    this.sendJson({ type: 'visual_payload', turnId, visual });
+    this.logger(JSON.stringify({ event: 'visual_payload_sent', session: this.sessionId.slice(0, 12), turn: String(turnId || '').slice(0, 12), kind: visual.kind, template: visual.template || undefined, action: visual.action || '', path: Array.isArray(visual.path) ? visual.path.length : 0 }));
+  }
+
   async requestVisual(turnId, text) {
     if (typeof this.config.planVisual !== 'function' || this.closed || !text) return;
     try {
@@ -289,21 +353,7 @@ export class VoiceCallSession {
         turnId, phase: 'final', explicitDraw: isExplicitDrawRequest(q), signal: controller.signal
       });
       if (this.visualController === controller) this.visualController = null;
-      if (!this.closed && !controller.signal.aborted && visual) {
-        if (visual.kind === 'none' && !visual.clear && this.currentVisual) return;
-        if (visual.kind === 'none' && visual.clear) this.currentVisual = null;
-        else if (visual.kind && visual.kind !== 'none') {
-          this.currentVisual = {
-            template: visual.template || '',
-            kind: visual.kind,
-            kindLabel: visual.kindLabel || '',
-            title: visual.title || '',
-            items: Array.isArray(visual.slots?.items) ? visual.slots.items.slice(0, 9) : []
-          };
-        }
-        this.sendJson({ type: 'visual_payload', turnId, visual });
-        this.logger(JSON.stringify({ event: 'visual_payload_sent', session: this.sessionId.slice(0, 12), turn: String(turnId || '').slice(0, 12), kind: visual.kind, template: visual.template || undefined }));
-      }
+      if (!this.closed && !controller.signal.aborted && visual) this.sendVisualPayload(turnId, visual);
     } catch {}
   }
 
@@ -599,6 +649,10 @@ export class VoiceCallSession {
       this.onPlaybackEnded(message.turnId);
       return;
     }
+    if (type === 'visual_back') {
+      this.restoreVisualParent();
+      return;
+    }
     if (type === 'stop' || type === 'end') {
       this.close('client_hangup');
       return;
@@ -863,6 +917,14 @@ export class VoiceCallSession {
     this.sendJson({ type: 'user_transcript', turnId: turn.id, text: userText, final: true });
     this.sendJson({ type: 'state', state: 'thinking', turnId: turn.id });
     this.appendHistory('user', userText);
+    if (isExplicitClearVisualRequest(userText)) {
+      this.clearVisual('explicit');
+    } else if (this.currentVisual && isVisualBackRequest(userText)) {
+      this.restoreVisualParent();
+    } else if (this.currentVisual && isVisualTopicSwitch(userText, this.currentVisual)) {
+      this.clearVisual('topic_switch');
+      this.logger(JSON.stringify({ event: 'cascade_visual_cleared_topic_switch', session: this.sessionId.slice(0, 12) }));
+    }
     try {
       const explicit = explicitLanguageRequest(userText);
       if (explicit) this.languagePreference = explicit;

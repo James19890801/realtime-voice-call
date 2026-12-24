@@ -390,7 +390,7 @@ test('Live session blocks pre-ready upstream audio and retries voice mismatch on
   session.close('test_done');
 });
 
-test('Live session streams visual mid-answer, keeps diagram across short turns, and clears only when requested', async () => {
+test('Live session plans visual only from final answer, keeps diagram across short turns, and clears only when requested', async () => {
   const calls = [];
   const client = new FakeWs();
   let upstream = null;
@@ -420,11 +420,17 @@ test('Live session streams visual mid-answer, keeps diagram across short turns, 
   await started;
   session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
 
-  // Short question (<8 chars) followed by substantive streaming assistant answer (>=30 chars)
+  // Partial streaming text must NOT render intermediate content into the canvas.
   session.history.push({ role: 'user', content: '讲讲IPD' });
   upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: 'IPD研发管理包含立项评估、方案计划、跨部门并行开发以及试点发布四个核心阶段。' }));
-  assert.equal(await waitFor(() => client.json('visual_payload').length === 1, 500), true);
-  assert.equal(client.json('audio_end').length, 0); // Rendered mid-answer BEFORE turn ended!
+  await sleep(120);
+  assert.equal(client.json('visual_payload').length, 0);
+  assert.equal(calls.length, 0);
+
+  // Final answer completes -> exactly one diagram planned from the complete answer.
+  session.finalizeAssistant();
+  assert.equal(await waitFor(() => client.json('visual_payload').length === 1, 800), true);
+  assert.equal(calls.length, 1);
   assert.equal(client.json('visual_payload')[0].visual.template, 'flow_h4');
   assert.ok(session.currentVisual && session.currentVisual.template === 'flow_h4');
 
@@ -462,5 +468,59 @@ test('Live session re-arms outputEndTimer after ask_aipro finishes so input gate
   }));
   assert.equal(await waitFor(() => upstream.sent.some(item => item.type === 'session.item.create'), 1000), true);
   assert.ok(session.outputEndTimer !== null);
+  session.close('test_done');
+});
+
+test('visual drilldown stack restores parent on visual_back and clears on topic switch', () => {
+  const client = new FakeWs();
+  const session = new VoiceCallLiveSession({
+    ws: client,
+    config: sessionConfig({ voiceEngine: 'live', live: { enabled: true, url: 'wss://example.invalid/live', frontModel: 'm', voice: 'wulong' } }),
+    sessionId: 'vc_visual_stack', ip: '127.0.0.1', metrics: null, logger: () => {}
+  });
+  const root = {
+    kind: 'semantic', template: 'swimlane_role', kindLabel: '投诉流程', title: '客户投诉处理流程',
+    action: 'new_topic', path: ['客户投诉处理流程'], rootTitle: '客户投诉处理流程',
+    slots: {
+      roles: [{ id: 'front', label: '一线客服', type: 'human' }],
+      phases: [{ id: 'p1', label: '受理' }],
+      items: [{ id: 's1', role: 'front', stage: 'p1', label: '登记受理', kind: 'start' }],
+      edges: []
+    }
+  };
+  const child = {
+    kind: 'semantic', template: 'swimlane_role', kindLabel: '环节拆解', title: '人工复核 · 环节拆解',
+    action: 'drilldown', path: ['客户投诉处理流程', '人工复核'], rootTitle: '客户投诉处理流程',
+    focus: { mode: 'drilldown', label: '人工复核', parentTitle: '客户投诉处理流程', parentTemplate: 'swimlane_role', path: ['客户投诉处理流程', '人工复核'] },
+    slots: {
+      roles: [{ id: 'front', label: '一线客服', type: 'human' }],
+      phases: [{ id: 'p1', label: '核对' }],
+      items: [{ id: 's1', role: 'front', stage: 'p1', label: '核对证据', kind: 'start' }],
+      edges: []
+    }
+  };
+  session.sendVisualPayload('t1', root);
+  session.sendVisualPayload('t2', child);
+  assert.equal(session.visualStack.length, 1);
+  assert.equal(session.currentVisual.action, 'drilldown');
+  assert.equal(session.currentVisual.focus.label, '人工复核');
+
+  session.onClientMessage(JSON.stringify({ type: 'visual_back' }));
+  const restored = client.json('visual_payload').at(-1).visual;
+  assert.equal(restored.template, 'swimlane_role');
+  assert.equal(restored.title, '客户投诉处理流程');
+  assert.equal(restored.restore, true);
+  assert.equal(session.visualStack.length, 0);
+  assert.equal(session.currentVisual.title, '客户投诉处理流程');
+
+  // Switching to an unrelated topic clears the canvas immediately.
+  session.user.text = '我们换个话题，聊聊组织变革怎么落地。';
+  session.finalizeUser();
+  const cleared = client.json('visual_payload').at(-1).visual;
+  assert.equal(cleared.kind, 'none');
+  assert.equal(cleared.clear, true);
+  assert.equal(cleared.reason, 'topic_switch');
+  assert.equal(session.currentVisual, null);
+  assert.equal(session.visualStack.length, 0);
   session.close('test_done');
 });

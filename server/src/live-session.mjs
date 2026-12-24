@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { withConceptMetadata } from './glossary.mjs';
 import { sanitizeForSpeech } from './voice-profile.mjs';
 import { echoLikelihood } from './echo.mjs';
-import { isExplicitDrawRequest, isExplicitClearVisualRequest, isPureSmallTalk } from './visual-planner.mjs';
+import { isExplicitDrawRequest, isExplicitClearVisualRequest, isPureSmallTalk, isVisualBackRequest, isVisualTopicSwitch } from './visual-planner.mjs';
 import { sanitizePersonaForVoice, buildVoiceVisualRules, detectRedirectOrRefusal, VOICE_VISUAL_DIRECTIVE } from './voice-prompts.mjs';
 
 const WS_OPEN = 1;
@@ -125,6 +125,8 @@ export class VoiceCallLiveSession {
     this.pendingVisualPhase = '';
     this.pendingVisualInFlight = false;
     this.currentVisual = null;
+    this.currentVisualPayload = null;
+    this.visualStack = [];
     this.lastVisualRefinedAt = 0;
   }
 
@@ -640,6 +642,7 @@ export class VoiceCallLiveSession {
       }
       return;
     }
+    if (type === 'visual_back') { this.restoreVisualParent(); return; }
     if (type === 'stop' || type === 'end') { this.close('client_hangup'); return; }
     if (type === 'ping') { this.sendJson({ type: 'pong', at: this.now() }); return; }
   }
@@ -763,11 +766,6 @@ export class VoiceCallLiveSession {
     }
     if (this.user.timer) clearTimeout(this.user.timer);
     this.sendJson({ type: 'user_transcript_partial', text: this.user.text.slice(0, 400) });
-    const explicitDraw = isExplicitDrawRequest(this.user.text);
-    if (!this.pendingVisualInFlight && !this.assistant && this.user.text.length >= 14 && now - (this.lastDraftVisualAt || 0) > 3500) {
-      this.lastDraftVisualAt = now;
-      this.startPendingVisual(this.user.text, '', '', { explicitDraw });
-    }
     this.user.timer = setTimeout(() => this.finalizeUser(), 650);
     this.user.timer.unref?.();
   }
@@ -792,19 +790,27 @@ export class VoiceCallLiveSession {
     this.sendJson({ type: 'user_transcript', text, final: true });
     this.logger(JSON.stringify({ event: 'live_user_final', session: this.sessionId.slice(0, 12), chars: text.length, turn: this.turnCount }));
     if (isExplicitClearVisualRequest(text)) {
+      this.cancelPendingVisual();
       this.currentVisual = null;
+      this.currentVisualPayload = null;
+      this.visualStack = [];
       this.sendVisualPayload(shortId('vis'), { kind: 'none', explicit: true, clear: true, source: 'model' });
       return;
     }
-    const explicitDraw = isExplicitDrawRequest(text);
-    if (!this.assistant && (explicitDraw || (text.length >= 8 && !isPureSmallTalk(text)))) {
-      const stalePartialDraft = this.pendingVisualPhase === 'draft' && text.length >= (this.pendingVisualQuestion?.length || 0) + 4;
-      const upgradedExplicit = explicitDraw && !isExplicitDrawRequest(this.pendingVisualQuestion);
-      if ((!this.pendingVisualInFlight && this.pendingVisualQuestion !== text) || stalePartialDraft || upgradedExplicit) {
-        this.lastDraftVisualAt = now;
-        this.startPendingVisual(text, '', '', { explicitDraw });
-      }
+    if (this.currentVisual && isVisualBackRequest(text)) {
+      this.restoreVisualParent();
+      return;
     }
+    if (this.currentVisual && isVisualTopicSwitch(text, this.currentVisual)) {
+      this.cancelPendingVisual();
+      this.currentVisual = null;
+      this.currentVisualPayload = null;
+      this.visualStack = [];
+      this.sendVisualPayload(shortId('vis'), { kind: 'none', explicit: true, clear: true, reason: 'topic_switch', source: 'model' });
+      this.logger(JSON.stringify({ event: 'live_visual_cleared_topic_switch', session: this.sessionId.slice(0, 12) }));
+      return;
+    }
+    // Do not plan a diagram from user speech alone: wait for the assistant answer so the canvas follows what was actually said.
   }
 
   onAssistantDelta(delta) {
@@ -830,17 +836,7 @@ export class VoiceCallLiveSession {
       }
     }
     this.flushPendingVisualIfReady();
-    // Always-on streaming visual: as soon as assistant speaks >= 30 chars on a direct turn,
-    // immediately kick off diagram planning so the user sees the diagram live while listening.
-    const canStreamVisual = !this.pendingVisualInFlight
-      && this.pendingVisualPhase !== 'parallel'
-      && this.pendingVisualTurn !== this.assistant.turnId;
-    if (!this.assistant.midVisualTriggered && canStreamVisual && this.assistant.text.length >= 30) {
-      this.assistant.midVisualTriggered = true;
-      const lastUser = [...this.history].reverse().find(item => item.role === 'user');
-      const q = lastUser?.content || '';
-      this.startPendingVisual(q, '', this.assistant.text, { explicitDraw: isExplicitDrawRequest(q) });
-    }
+    // Diagrams are planned only from the completed assistant answer (no intermediate partial content).
     const now = this.now();
     if (now - this.lastPartialSentAt >= 80) {
       this.lastPartialSentAt = now;
@@ -1004,9 +1000,6 @@ export class VoiceCallLiveSession {
       return;
     }
     this.logger(JSON.stringify({ event: 'live_tool_result', session: this.sessionId.slice(0, 12), ms: this.now() - started, chars: output.length }));
-    const q = String(args.question || '');
-    const lastUser = [...this.history].reverse().find(item => item.role === 'user');
-    this.startPendingVisual(q || lastUser?.content || '', output, '', { explicitDraw: isExplicitDrawRequest(q) || isExplicitDrawRequest(lastUser?.content || '') });
     this.sendUpstream({
       type: 'session.item.create', event_id: shortId('evt_tool'),
       item: { type: 'function_call_output', call_id: callId, output: String(output).slice(0, 4000) }
@@ -1042,7 +1035,6 @@ export class VoiceCallLiveSession {
       return;
     }
     this.logger(JSON.stringify({ event: 'live_delegation_result', session: this.sessionId.slice(0, 12), ms: this.now() - started, chars: output.length }));
-    this.startPendingVisual(summary, output, '', { explicitDraw: isExplicitDrawRequest(summary) });
     this.sendUpstream({
       type: 'session.commentary.append', event_id: shortId('evt_comment'), delegation_id: delegationId,
       content: String(output).slice(0, 4000)
@@ -1146,26 +1138,61 @@ export class VoiceCallLiveSession {
     this.pendingVisualQuestion = '';
   }
 
+  visualSummary(visual) {
+    return {
+      template: visual.template || '',
+      kind: visual.kind,
+      kindLabel: visual.kindLabel || '',
+      title: visual.title || '',
+      items: Array.isArray(visual.slots?.items) ? visual.slots.items.slice(0, 9).map(item => ({ label: item.label, detail: item.detail || item.sub || '', metric: item.metric || '', role: item.role, stage: item.stage, kind: item.kind })) : [],
+      roles: Array.isArray(visual.slots?.roles) ? visual.slots.roles.slice(0, 6).map(role => ({ id: role.id, label: role.label, type: role.type })) : [],
+      phases: Array.isArray(visual.slots?.phases) ? visual.slots.phases.slice(0, 4).map(phase => ({ id: phase.id, label: phase.label })) : [],
+      people: Array.isArray(visual.slots?.blocks?.people) ? visual.slots.blocks.people.slice(0, 10).map(person => ({ id: person.id, name: person.name || '', role: person.role || '', tag: person.tag || '', avatar: person.avatar || 'neutral', maturity: person.maturity || '待评估', contact: person.contact || '首次接触' })) : [],
+      path: Array.isArray(visual.path) ? visual.path.slice(0, 4) : [],
+      rootTitle: visual.rootTitle || visual.title || '',
+      focus: visual.focus || null,
+      action: visual.action || ''
+    };
+  }
+
+  restoreVisualParent() {
+    if (this.closed || !this.visualStack.length) return false;
+    this.cancelPendingVisual();
+    const parent = this.visualStack.pop();
+    this.currentVisual = parent.summary;
+    this.currentVisualPayload = parent.payload;
+    const restored = Object.assign({}, parent.payload, { restore: true });
+    this.pendingVisualTurn = '';
+    this.sendJson({ type: 'visual_payload', turnId: shortId('vis'), visual: restored });
+    this.logger(JSON.stringify({ event: 'visual_restored_parent', session: this.sessionId.slice(0, 12), template: restored.template || '' }));
+    return true;
+  }
+
   sendVisualPayload(turnId, visual) {
     if (this.closed || !visual) return;
-    if (visual.kind === 'none' && !visual.clear && this.currentVisual) {
-      // Never wipe an already-displayed diagram on non-explicit small-talk/continuation turns.
+    if (visual.kind === 'none' && !visual.clear) {
+      // keep / no-op: never wipe an already-displayed diagram on continuation turns.
       return;
     }
     if (visual.kind === 'none' && visual.clear) {
       this.currentVisual = null;
+      this.currentVisualPayload = null;
+      this.visualStack = [];
     } else if (visual.kind && visual.kind !== 'none') {
-      this.currentVisual = {
-        template: visual.template || '',
-        kind: visual.kind,
-        kindLabel: visual.kindLabel || '',
-        title: visual.title || '',
-        items: Array.isArray(visual.slots?.items) ? visual.slots.items.slice(0, 9) : []
-      };
+      const drilldown = visual.action === 'drilldown' || visual.focus?.mode === 'drilldown';
+      const newRoot = visual.action === 'new_topic' || !this.currentVisual || !this.currentVisualPayload;
+      if (drilldown && this.currentVisual && this.currentVisualPayload) {
+        this.visualStack.push({ summary: this.currentVisual, payload: this.currentVisualPayload });
+        if (this.visualStack.length > 5) this.visualStack.shift();
+      } else if (newRoot) {
+        this.visualStack = [];
+      }
+      this.currentVisual = this.visualSummary(visual);
+      this.currentVisualPayload = visual;
     }
     this.pendingVisualTurn = turnId || '';
     this.sendJson({ type: 'visual_payload', turnId, visual });
-    this.logger(JSON.stringify({ event: 'visual_payload_sent', session: this.sessionId.slice(0, 12), turn: String(turnId || '').slice(0, 12), kind: visual.kind, template: visual.template || undefined }));
+    this.logger(JSON.stringify({ event: 'visual_payload_sent', session: this.sessionId.slice(0, 12), turn: String(turnId || '').slice(0, 12), kind: visual.kind, template: visual.template || undefined, action: visual.action || '', path: Array.isArray(visual.path) ? visual.path.length : 0 }));
   }
 
   flushPendingVisualIfReady() {
@@ -1235,9 +1262,7 @@ export class VoiceCallLiveSession {
       const q = lastUser?.content || pendingQuestion || '';
       const isDraw = isExplicitDrawRequest(q);
       // Refine with final answer whenever we didn't get a diagram yet OR the earlier visual was only a pre-answer draft and the final answer has rich substance.
-      const shouldRefine = (!visual && !this.pendingVisualLatest)
-        || (pendingPhase === 'draft' && text.length >= 35)
-        || (pendingPhase === 'stream' && text.length >= 90);
+      const shouldRefine = (!visual && !this.pendingVisualLatest) || pendingPhase === 'draft';
       if (shouldRefine) {
         const controller = new AbortController();
         this.pendingVisualController = controller;

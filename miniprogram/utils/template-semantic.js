@@ -808,6 +808,114 @@ function renderSwimlane(p, t, slots) {
   }
 }
 
+function personaHash(value) {
+  let h = 2166136261;
+  const str = String(value || '');
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+function personaLevel(value, kind) {
+  const raw = String(value || '').trim();
+  if (kind === 'maturity') {
+    if (/引领|标杆|领先|专家|成熟|高阶|深度应用/.test(raw)) return 3;
+    if (/实践|落地|应用|进阶|中高|较好/.test(raw)) return 2;
+    if (/探索|尝试|入门|初期|初步|了解|学习中|起步/.test(raw)) return 1;
+    return 0;
+  }
+  if (/长期|深度|老友|核心|持续合作|多年|深度合作/.test(raw)) return 2;
+  if (/接触中|沟通中|跟进中|合作中|熟悉|多次|互动/.test(raw)) return 1;
+  return 0;
+}
+
+function renderPersonaMap(p, t, slots) {
+  const W = p.width;
+  const people = ((slots.blocks && Array.isArray(slots.blocks.people)) ? slots.blocks.people : (Array.isArray(slots.people) ? slots.people : [])).slice(0, 10);
+  if (!people.length) return;
+  const rows = ['待评估', '探索', '实践', '引领'];
+  const cols = ['首次接触', '接触中', '长期合作'];
+  const plotLeft = 58;
+  const plotRight = W - M - 2;
+  const plotTop = TOP + 18;
+  const plotBottom = plotTop + 232;
+  const rowH = (plotBottom - plotTop) / 4;
+  const colW = (plotRight - plotLeft) / 3;
+  const splitX = plotLeft + colW;
+  const splitY = plotTop + rowH * 2;
+  const clusters = {
+    tl: { x: plotLeft, y: plotTop, w: colW, h: rowH * 2, label: '高潜新锐', color: 'rgba(112,170,255,0.92)', fill: 'rgba(63,116,190,0.10)', stroke: 'rgba(112,170,255,0.36)' },
+    tr: { x: splitX, y: plotTop, w: plotRight - splitX, h: rowH * 2, label: '标杆引领', color: 'rgba(89,227,193,0.95)', fill: 'rgba(47,201,164,0.10)', stroke: 'rgba(89,227,193,0.42)' },
+    bl: { x: plotLeft, y: splitY, w: colW, h: rowH * 2, label: '待评估 · 探索', color: 'rgba(170,150,255,0.9)', fill: 'rgba(120,100,200,0.09)', stroke: 'rgba(170,150,255,0.3)' },
+    br: { x: splitX, y: splitY, w: plotRight - splitX, h: rowH * 2, label: '深耕同行', color: 'rgba(243,202,122,0.92)', fill: 'rgba(243,202,122,0.08)', stroke: 'rgba(243,202,122,0.34)' }
+  };
+  const clusterOf = (m, c) => (m >= 2 ? (c === 0 ? 'tl' : 'tr') : (c === 0 ? 'bl' : 'br'));
+  const groups = new Map();
+  const items = people.map((person, index) => {
+    const name = String(person && person.name || '').trim().slice(0, 10);
+    const role = String(person && person.role || '').trim().slice(0, 14);
+    const tag = String(person && person.tag || '').trim().slice(0, 18);
+    const displayName = name || role || '待确认';
+    const subLabel = name ? role : tag;
+    const m = personaLevel(person && person.maturity, 'maturity');
+    const c = personaLevel(person && person.contact, 'contact');
+    const key = m + '-' + c;
+    if (!groups.has(key)) groups.set(key, []);
+    const rec = { person, name, role, tag, displayName, subLabel, m, c, key, index, cluster: clusterOf(m, c) };
+    groups.get(key).push(rec);
+    return rec;
+  });
+  const counts = { tl: 0, tr: 0, bl: 0, br: 0 };
+  for (const it of items) counts[it.cluster]++;
+  // soft cluster backgrounds
+  for (const key of ['tl', 'tr', 'bl', 'br']) {
+    const q = clusters[key];
+    p.bg({ type: 'panel', x: q.x + 2, y: q.y + 2, w: q.w - 4, h: q.h - 4, r: 8, fill: q.fill, stroke: q.stroke, width: 0.9, dash: true });
+    p.add({ type: 'text', x: q.x + 7, y: q.y + 5, w: Math.max(36, q.w - 12), h: 10, text: q.label + ' · ' + counts[key], size: 6.5, color: q.color, align: 'left', weight: 600 }, { dur: 220, gap: 12 });
+  }
+  // axes and grid
+  p.bg({ type: 'line', x1: plotLeft, y1: plotTop, x2: plotLeft, y2: plotBottom, color: 'rgba(125,190,235,0.45)', width: 1.1 });
+  p.bg({ type: 'line', x1: plotLeft, y1: plotBottom, x2: plotRight, y2: plotBottom, color: 'rgba(125,190,235,0.45)', width: 1.1 });
+  for (let r = 1; r < 4; r++) {
+    const yy = plotBottom - r * rowH;
+    p.bg({ type: 'line', x1: plotLeft, y1: yy, x2: plotRight, y2: yy, color: 'rgba(125,168,247,0.12)', width: 0.7, dash: true });
+  }
+  for (let c = 1; c < 3; c++) {
+    const xx = plotLeft + c * colW;
+    p.bg({ type: 'line', x1: xx, y1: plotTop, x2: xx, y2: plotBottom, color: 'rgba(125,168,247,0.12)', width: 0.7, dash: true });
+  }
+  p.add({ type: 'text', x: 6, y: plotTop - 13, w: Math.min(230, W - 20), h: 10, text: '纵轴 · AI 成熟度 ↑', size: 6.8, color: C.gold, align: 'left', weight: 600 }, { dur: 220, gap: 14 });
+  for (let r = 0; r < 4; r++) {
+    const label = rows[r];
+    const yy = plotBottom - (r + 0.5) * rowH;
+    p.add({ type: 'text', x: 4, y: yy - 5, w: plotLeft - 9, h: 10, text: label, size: 6.4, color: r >= 2 ? C.teal : C.sub, align: 'right', weight: r >= 2 ? 600 : 500 }, { dur: 180, gap: 8 });
+  }
+  for (let c = 0; c < 3; c++) {
+    const xx = plotLeft + (c + 0.5) * colW;
+    p.add({ type: 'text', x: xx - 34, y: plotBottom + 4, w: 68, h: 10, text: cols[c], size: 6.3, color: c === 2 ? C.teal : C.sub, align: 'center', weight: c === 2 ? 600 : 500 }, { dur: 180, gap: 8 });
+  }
+  p.add({ type: 'text', x: 6, y: plotBottom + 16, w: Math.min(240, W - 20), h: 10, text: '横轴 · 首次接触 → 长期合作', size: 6.3, color: C.dim, align: 'left' }, { dur: 180, gap: 10 });
+  // avatars clustered in coordinate cells
+  for (const rec of items) {
+    const cell = groups.get(rec.key);
+    const pos = cell.indexOf(rec);
+    const count = cell.length;
+    const cx = plotLeft + (rec.c + 0.5) * colW;
+    const cy = plotBottom - (rec.m + 0.5) * rowH - 2;
+    const step = Math.min(38, Math.max(22, (colW - 10) / Math.max(1, count)));
+    const offset = (pos - (count - 1) / 2) * step;
+    const r = count <= 2 ? 11.5 : (count === 3 ? 9.8 : 8.8);
+    const x = cx + offset;
+    const q = clusters[rec.cluster];
+    const pal = personaHash(rec.name) % 6;
+    p.add({ type: 'avatar', cx: x, cy, r, avatar: rec.person && rec.person.avatar || 'neutral', palette: pal, color: q.color, glow: q.fill.replace(/0\.\d+\)/, '0.26)'), unnamed: !rec.name }, { dur: 420, gap: 72 });
+    const labelW = Math.max(26, Math.min(54, step - 3));
+    p.add({ type: 'text', x: x - labelW / 2, y: cy + r + 2, w: labelW, h: 10, text: rec.displayName, size: count >= 3 ? 5.8 : 6.7, color: rec.name ? C.text : 'rgba(190,210,238,0.86)', align: 'center', weight: 600 }, { dur: 220, gap: 6 });
+    if (rec.subLabel && count <= 2) {
+      p.add({ type: 'text', x: x - labelW / 2 - 3, y: cy + r + 11.5, w: labelW + 6, h: 9, text: rec.subLabel.slice(0, 12), size: 5.8, color: C.sub, align: 'center' }, { dur: 200, gap: 8 });
+    }
+  }
+}
+
 function render(t, slots, W, p) {
   const layout = t.params?.layout || 'grid';
   if (layout === 'house') return renderHouse(p, t, slots);
@@ -829,6 +937,7 @@ function render(t, slots, W, p) {
   if (layout === 'pipeline') return renderPipeline(p, t, slots);
   if (layout === 'roadmap') return renderRoadmap(p, t, slots);
   if (layout === 'swimlane') return renderSwimlane(p, t, slots);
+  if (layout === 'persona') return renderPersonaMap(p, t, slots);
   return renderMatrix(p, t, Object.assign({}, slots, { blocks: { cells: slots.blocks?.cells || [] } }));
 }
 

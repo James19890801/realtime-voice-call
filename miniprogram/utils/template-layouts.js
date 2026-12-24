@@ -61,14 +61,50 @@ function link(p, a, b, opts = {}) {
     x1: seg.x1, y1: seg.y1, x2: seg.x2, y2: seg.y2,
     cx: opts.cx, cy: opts.cy,
     arrow: opts.arrow !== false, dash: !!opts.dash,
+    arrowSize: opts.arrowSize || 0,
     color: opts.color || C.line, width: opts.width || 1.4,
     both: !!opts.both
   }, { dur: opts.dur || 360, gap: opts.gap == null ? 70 : opts.gap });
 }
 
+// Clear, orthogonal connectors for flow diagrams: exit right -> enter left, or bottom -> top.
+function flowEdge(p, a, b, opts = {}) {
+  const color = opts.color || 'rgba(89,227,193,0.82)';
+  const width = opts.width || 1.8;
+  const arrowSize = opts.arrowSize || 6.8;
+  const gap = opts.gap == null ? 28 : opts.gap;
+  const dash = !!opts.dash;
+  const ay = a.y + a.h / 2, by = b.y + b.h / 2;
+  if (Math.abs(ay - by) < 2) {
+    if (b.x >= a.x + a.w - 1) {
+      return pathPart(p, [[a.x + a.w, ay], [b.x - 1, by]], { arrow: true, dash, color, width, arrowSize, gap });
+    }
+    if (a.x >= b.x + b.w - 1) {
+      return pathPart(p, [[a.x, ay], [b.x + b.w + 1, by]], { arrow: true, dash, color, width, arrowSize, gap });
+    }
+  }
+  const down = b.y >= a.y + a.h - 1;
+  const up = a.y >= b.y + b.h - 1;
+  if (down || up) {
+    const ax = a.x + a.w / 2, bx = b.x + b.w / 2;
+    const startY = down ? a.y + a.h : a.y;
+    const endY = down ? b.y - 1 : b.y + b.h + 1;
+    if (Math.abs(ax - bx) < 2) return pathPart(p, [[ax, startY], [bx, endY]], { arrow: true, dash, color, width, arrowSize, gap });
+    const midY = (startY + endY) / 2;
+    return pathPart(p, [[ax, startY], [ax, midY], [bx, midY], [bx, endY]], { arrow: true, dash, color, width, arrowSize, gap });
+  }
+  // Diagonal fallback: orthogonal route around the gap between nodes.
+  const fromRight = (a.x + a.w / 2) <= (b.x + b.w / 2);
+  const sx = fromRight ? a.x + a.w : a.x;
+  const ex = fromRight ? b.x - 1 : b.x + b.w + 1;
+  const midX = (sx + ex) / 2;
+  return pathPart(p, [[sx, ay], [midX, ay], [midX, by], [ex, by]], { arrow: true, dash, color, width, arrowSize, gap });
+}
+
 function pathPart(p, pts, opts = {}) {
   return p.add({
     type: 'path', points: pts, arrow: !!opts.arrow, dash: !!opts.dash,
+    arrowSize: opts.arrowSize || 0,
     color: opts.color || C.line, width: opts.width || 1.4
   }, { dur: opts.dur || 380, gap: opts.gap == null ? 70 : opts.gap });
 }
@@ -107,15 +143,15 @@ function flowRender(p, t, items) {
   const n = items.length;
   const L = (t.params && t.params.layout) || 'h';
   if (L === 'h' || L === 'pipeline') {
-    const gap = n >= 5 ? 10 : 17;
+    const gap = n >= 5 ? 14 : 22;
     const cw = clamp((p.width - M * 2 - gap * (n - 1)) / n, 34, 108);
     const total = cw * n + gap * (n - 1);
-    const x0 = (p.width - total) / 2, y = 26, ch = 54;
+    const x0 = (p.width - total) / 2, y = 26, ch = 52;
     if (L === 'pipeline') p.bg({ type: 'rail', x: M, y: y + ch / 2 - 1, w: p.width - M * 2, h: 2, color: C.strokeSoft });
     let prev = null;
     for (let i = 0; i < n; i++) {
       const node = { x: x0 + i * (cw + gap), y, w: cw, h: ch };
-      if (prev) link(p, prev, node, { arrow: true, dash: L === 'pipeline', gap: 36 });
+      if (prev) flowEdge(p, prev, node, { dash: L === 'pipeline', gap: 30 });
       card(p, node.x, node.y, node.w, node.h, items[i], { index: i + 1, tone: i === n - 1 ? 'teal' : 'blue' });
       prev = node;
     }
@@ -123,11 +159,11 @@ function flowRender(p, t, items) {
   }
   if (L === 'v') {
     const cw = Math.min(p.width - M * 2 - 16, 224);
-    const x = (p.width - cw) / 2, ch = 40, gap = 20;
+    const x = (p.width - cw) / 2, ch = 42, gap = 26;
     let prev = null;
     for (let i = 0; i < n; i++) {
       const node = { x, y: TOP + i * (ch + gap), w: cw, h: ch };
-      if (prev) link(p, prev, node, { arrow: true, gap: 28 });
+      if (prev) flowEdge(p, prev, node, { gap: 30 });
       card(p, node.x, node.y, node.w, node.h, items[i], { index: i + 1, tone: i === n - 1 ? 'teal' : 'blue' });
       prev = node;
     }
@@ -136,24 +172,18 @@ function flowRender(p, t, items) {
   if (L === 'snake') {
     const cols = n <= 4 ? 2 : 3;
     const rows = Math.ceil(n / cols);
-    const gapX = 18, gapY = 24, ch = 44;
+    const gapX = 24, gapY = 36, ch = 46;
     const cw = clamp((p.width - M * 2 - gapX * (cols - 1)) / cols, 64, 120);
     const total = cw * cols + gapX * (cols - 1);
     const x0 = (p.width - total) / 2;
     const pos = [];
     for (let i = 0; i < n; i++) {
       const r = Math.floor(i / cols);
-      const c = r % 2 === 0 ? i % cols : cols - 1 - (i % cols);
-      const idxInRow = r % 2 === 0 ? i % cols : (i % cols);
-      const colPos = r % 2 === 0 ? idxInRow : (cols - 1 - idxInRow);
+      const colPos = r % 2 === 0 ? (i % cols) : (cols - 1 - (i % cols));
       pos.push({ x: x0 + colPos * (cw + gapX), y: TOP + r * (ch + gapY), w: cw, h: ch });
     }
     for (let i = 0; i < n; i++) {
-      if (i > 0) {
-        const a = pos[i - 1], b = pos[i];
-        if (a.y === b.y) link(p, a, b, { arrow: true, gap: 30 });
-        else pathPart(p, [[a.x + a.w / 2, a.y + a.h], [a.x + a.w / 2, a.y + a.h + gapY / 2], [b.x + b.w / 2, a.y + a.h + gapY / 2], [b.x + b.w / 2, b.y]], { arrow: true, gap: 30 });
-      }
+      if (i > 0) flowEdge(p, pos[i - 1], pos[i], { gap: 34 });
       card(p, pos[i].x, pos[i].y, pos[i].w, pos[i].h, items[i], { index: i + 1, tone: i === n - 1 ? 'teal' : 'blue' });
     }
     return;
@@ -168,10 +198,8 @@ function flowRender(p, t, items) {
     card(p, root.x, root.y, root.w, root.h, items[0], { index: 1, tone: 'gold' });
     for (let i = 1; i < n; i++) {
       const node = { x: bx, y: startY + (i - 1) * (bh + gap), w: bw, h: bh };
-      const midY = root.y + root.h / 2, midX = (root.x + root.w + bx) / 2;
-      pathPart(p, [[root.x + root.w, root.y + root.h / 2], [midX, root.y + root.h / 2], [midX, node.y + node.h / 2], [node.x, node.y + node.h / 2]], { arrow: true, gap: 30 });
+      flowEdge(p, root, node, { gap: 28 });
       card(p, node.x, node.y, node.w, node.h, items[i], { index: i + 1, tone: i === n - 1 ? 'teal' : 'blue' });
-      void midY;
     }
     return;
   }
@@ -185,8 +213,7 @@ function flowRender(p, t, items) {
     for (let i = 0; i < count; i++) {
       const node = { x: bx, y: startY + i * (bh + gap), w: bw, h: bh };
       card(p, node.x, node.y, node.w, node.h, items[i], { index: i + 1 });
-      const midX = (node.x + node.w + target.x) / 2;
-      pathPart(p, [[node.x + node.w, node.y + node.h / 2], [midX, node.y + node.h / 2], [midX, target.y + target.h / 2], [target.x, target.y + target.h / 2]], { arrow: true, gap: 30 });
+      flowEdge(p, node, target, { gap: 28 });
     }
     card(p, target.x, target.y, target.w, target.h, items[n - 1], { index: n, tone: 'teal' });
     return;
@@ -209,7 +236,7 @@ function flowRender(p, t, items) {
       const total = cw * m + gap * (m - 1), x0 = (p.width - total) / 2, y = TOP + r * (laneH + 10) + (laneH - ch) / 2;
       for (let i = 0; i < m; i++) {
         const node = { x: x0 + i * (cw + gap), y, w: cw, h: ch };
-        if (prev) pathPart(p, [[prev.x + prev.w - 4, prev.y + prev.h / 2], [prev.x + prev.w + 6, prev.y + prev.h / 2], [prev.x + prev.w + 6, node.y + node.h / 2 < prev.y ? node.y - 2 : node.y + node.h / 2], [node.x, node.y + node.h / 2]], { arrow: true, gap: 26 });
+        if (prev) flowEdge(p, prev, node, { gap: 28 });
         card(p, node.x, node.y, node.w, node.h, row[i], { index: r * topCount + i + 1, tone: r === 0 ? 'blue' : 'teal' });
         prev = node;
       }

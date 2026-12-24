@@ -35,6 +35,9 @@
     canvasCurrent: document.getElementById('canvasCurrent'),
     canvasKind: document.getElementById('canvasKind'),
     canvasTitle: document.getElementById('canvasTitle'),
+    canvasTrail: document.getElementById('canvasTrail'),
+    canvasTrailText: document.getElementById('canvasTrailText'),
+    visualBackBtn: document.getElementById('visualBackBtn'),
     execToggle: document.getElementById('execToggle'),
     execBrief: document.getElementById('execBrief'),
     execBody: document.getElementById('execBody'),
@@ -1074,6 +1077,7 @@
     if (els.canvasEmpty) els.canvasEmpty.hidden = false;
     if (els.canvasUpdated) els.canvasUpdated.hidden = true;
     if (els.canvasCurrent) els.canvasCurrent.hidden = true;
+    if (els.canvasTrail) els.canvasTrail.hidden = true;
     clearExecutive();
     drawScene();
   }
@@ -1085,6 +1089,17 @@
     if (els.canvasKind) els.canvasKind.textContent = kind;
     if (els.canvasTitle) els.canvasTitle.textContent = title;
     els.canvasCurrent.hidden = !(kind || title);
+    const path = Array.isArray(raw.path) ? raw.path.filter(Boolean) : [];
+    const isDrill = raw.action === 'drilldown' || (raw.focus && raw.focus.mode === 'drilldown');
+    if (els.canvasTrail) {
+      if (isDrill || path.length > 1) {
+        els.canvasTrail.hidden = false;
+        if (els.canvasTrailText) els.canvasTrailText.textContent = path.length ? path.join('  ›  ') : (title || '当前环节');
+        if (els.visualBackBtn) els.visualBackBtn.hidden = path.length <= 1;
+      } else {
+        els.canvasTrail.hidden = true;
+      }
+    }
   }
 
   function applyVisualMessage(message) {
@@ -1749,6 +1764,10 @@
     if (els.hangupBtn) els.hangupBtn.addEventListener('click', () => { sendJson({ type: 'stop' }); endCall('client_hangup'); });
     if (els.muteBtn) els.muteBtn.addEventListener('click', toggleMute);
     if (els.interruptBtn) els.interruptBtn.addEventListener('click', interrupt);
+    if (els.visualBackBtn) els.visualBackBtn.addEventListener('click', () => {
+      sendJson({ type: 'visual_back' });
+      showCanvasUpdated();
+    });
     if (els.execToggle) els.execToggle.addEventListener('click', () => {
       if (!app.executive) return;
       app.execUserTouched = true;

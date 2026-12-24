@@ -27,6 +27,67 @@ const EXPLICIT_CLEAR_RE = /(关掉图|关闭图|隐藏图|收起图|别画了|�
 const DETAIL_CUES_RE = /(复杂|完整|全局|详细|深度|丰满|全面|多一点|展开|细拆|多几个|彻底|丰富|具体|实体化|四级|多层|最复杂)/;
 const GREETING_RE = /^(你好|您好|嗨|哈喽|哈喽哈喽|在吗|在不在|谢谢|好的|收到|可以|嗯+|明白|行|好|喂|听着呢|我听着呢|小伙子还在吗|ok|hi|hello)[。！？!?，,\s]*$/i;
 
+const BACK_VISUAL_RE = /(回到全局|返回全局|看全貌|看全图|回到上一级|返回上一级|返回上一层|回到整体|看整体|退回去|返回上级|回到总图|恢复全局|回到上一张)/;
+const TOPIC_SWITCH_RE = /(换个话题|换一个话题|聊点别的|聊另一个|说点别的|说另一个|下一个问题|另一件事|重新开始|不聊这个|先不聊这个|换个问题|换主题|聊别的)/;
+const VISUAL_CONTINUATION_RE = /(继续|接着|然后|下一步|还有|另外|补充|更新|展开|细化|细拆|拆一下|拆开|拆解|深挖|下一层|往下|具体怎么|怎么做|如何做|为什么|风险|注意|这个|那个|该|这一步|这步|环节|部分|模块|刚才|上面|前面|它|其中|举例|例子|对比|区别|重画|重新画|再画|图里|图上|这图|这个图|连线|连接线|箭头|重新理|重排)/;
+const DRILL_CUE_RE = /(拆解|拆一下|拆开|拆成|展开|细化|细拆|深挖|下一层|往下拆|子流程|具体怎么|怎么做|如何做|细节|分几步|展开讲|展开说说|再细一点)/;
+const EXPLICIT_TEMPLATE_CHANGE_RE = /(换成|换个图|换一张|换模板|换个模板|换个框架|不要这个图|用.{0,8}(图|模板)|改画|重新画|重画|清空重画)/;
+const REFINE_LAYOUT_RE = /(重新理|重新整理|重新排|整理.{0,4}图|重排|梳理.{0,4}图|画清楚|清楚点|线.{0,4}乱|连线.{0,4}乱|图.{0,4}乱)/;
+
+export function isVisualBackRequest(text) {
+  return BACK_VISUAL_RE.test(String(text || ''));
+}
+
+function visualLabels(currentVisual) {
+  const out = [];
+  const push = (label, kind, extra = {}) => {
+    const value = String(label || '').trim();
+    if (value.length >= 2) out.push({ label: value, kind, ...extra });
+  };
+  for (const item of currentVisual?.items || []) push(item?.label, 'item', { role: item?.role, stage: item?.stage });
+  for (const role of currentVisual?.roles || []) push(typeof role === 'string' ? role : role?.label, 'role');
+  for (const phase of currentVisual?.phases || []) push(typeof phase === 'string' ? phase : phase?.label, 'phase');
+  return out;
+}
+
+export function detectVisualFocus(question, answer, currentVisual) {
+  if (!currentVisual) return null;
+  // Focus only on concrete activity nodes (items), not lane/phase names: mentioning a generic phase word is not a drill-down.
+  const items = (currentVisual.items || [])
+    .map(item => ({ label: String(item?.label || '').trim(), kind: 'item', role: item?.role, stage: item?.stage }))
+    .filter(item => item.label.length >= 2)
+    .sort((a, b) => b.label.length - a.label.length);
+  for (const source of [String(question || ''), String(answer || '')]) {
+    for (const item of items) if (source.includes(item.label)) return item;
+  }
+  return null;
+}
+
+export function isVisualTopicSwitch(text, currentVisual) {
+  if (!currentVisual) return false;
+  const q = String(text || '').trim();
+  if (!q) return false;
+  if (TOPIC_SWITCH_RE.test(q)) return true;
+  if (VISUAL_CONTINUATION_RE.test(q)) return false;
+  const normQ = normalize(q);
+  if (normQ.length < 4) return false;
+  const labels = visualLabels(currentVisual).map(x => normalize(x.label)).filter(x => x.length >= 2);
+  const title = normalize(currentVisual.title || '');
+  const root = normalize(currentVisual.rootTitle || '');
+  const currentText = [title, root, normalize(currentVisual.kindLabel || ''), ...labels].join('|');
+  if (!currentText) return false;
+  for (const part of [title, root, ...labels]) {
+    if (!part) continue;
+    if (normQ.includes(part) || part.includes(normQ)) return false;
+  }
+  const chunks = [];
+  for (let i = 0; i < normQ.length - 1; i++) chunks.push(normQ.slice(i, i + 2));
+  const stop = /[的了是啊我你他她它们这那个呢吗吧和与及在要先需要应该可以怎么如何什么为就也还都]/;
+  const meaningful = chunks.filter(c => !stop.test(c[0]) && !stop.test(c[1]));
+  if (!meaningful.length) return false;
+  return !meaningful.some(chunk => currentText.includes(chunk));
+}
+
 export function isExplicitDrawRequest(text) {
   return EXPLICIT_DRAW_RE.test(String(text || ''));
 }
@@ -65,14 +126,15 @@ const DEFAULT_IDS = [
   'time_roadmap4', 'problem_fish6', 'compare_options3', 'decision_gate4', 'concept_map6'
 ];
 
-export function shortlistTemplates(question, answer, knowledge = '', thread = '') {
+export function shortlistTemplates(question, answer, knowledge = '', thread = '', options = {}) {
   const src = [question, answer, knowledge, thread].filter(Boolean).join('\n');
+  const currentTemplate = String(options.currentTemplate || '');
   const wantDetailed = DETAIL_CUES_RE.test(src);
   const fams = [];
   for (const [re, list] of SHORTLIST_RULES) {
     if (re.test(src)) for (const f of list) if (!fams.includes(f)) fams.push(f);
   }
-  const scored = VISUAL_TEMPLATES.map(t => {
+  const scored = VISUAL_TEMPLATES.filter(t => !/^flow_swimlane/.test(t.id)).map(t => {
     let score = fams.includes(t.family) ? 8 : 0;
     if (t.params && t.params.semantic) {
       const hits = (t.keywords || []).filter(k => src.includes(k)).length;
@@ -87,7 +149,9 @@ export function shortlistTemplates(question, answer, knowledge = '', thread = ''
       if (t.id === 'value_stream_current' && /价值流/.test(src) && !/未来|目标/.test(src)) score += 42;
       if (t.id === 'value_stream_future' && /价值流/.test(src) && /未来|目标|改善后/.test(src)) score += 46;
       if (t.id === 'apqc_process_architecture' && /APQC|PCF|流程分类/.test(src)) score += 48;
-      if (t.id === 'huawei_process_architecture' && /华为|流程架构|IPD|L1.*L4/.test(src)) score += 46;
+      if (t.id === 'huawei_process_architecture') score += /华为|IPD|L1.*L4|四级流程架构/.test(src) ? 46 : -40;
+      if (t.id === 'swimlane_role' && /泳道|跨部门|角色|部门|岗位|交接|审批|客服|主管|流程/.test(src)) score += 18;
+      if (t.id === 'persona_maturity_map' && /画像|人员|人物|背景|成熟度|团队成员|成员|人才|履历|干系人|合作方|团队分布/.test(src)) score += 56;
       if (t.id === 'user_journey_map' && /用户旅程|旅程图|客户旅程/.test(src)) score += 48;
       if (t.id === 'system_architecture' && /系统架构|技术架构|微服务/.test(src)) score += 34;
       if (t.id === 'product_architecture' && /产品架构|产品分层/.test(src)) score += 42;
@@ -109,6 +173,14 @@ export function shortlistTemplates(question, answer, knowledge = '', thread = ''
     return { t, score };
   }).sort((a, b) => b.score - a.score || b.t.count - a.t.count || a.t.id.localeCompare(b.t.id));
   const picked = scored.filter(x => x.score > 0).slice(0, 20).map(x => x.t);
+  if (currentTemplate && BY_ID[currentTemplate] && !picked.find(t => t.id === currentTemplate)) picked.unshift(BY_ID[currentTemplate]);
+  if (/泳道|跨部门|角色|部门|岗位|交接|审批|客服|主管/.test(src)) {
+    const prefer = /Agent|智能体|数字员工|人机协同/.test(src) ? 'swimlane_agent' : 'swimlane_role';
+    if (BY_ID[prefer] && !picked.find(t => t.id === prefer)) picked.unshift(BY_ID[prefer]);
+  }
+  if (/画像|人员|人物|背景|成熟度|团队成员|成员|人才|履历|干系人|合作方|团队分布/.test(src)) {
+    if (BY_ID.persona_maturity_map && !picked.find(t => t.id === 'persona_maturity_map')) picked.unshift(BY_ID.persona_maturity_map);
+  }
   for (const id of DEFAULT_IDS) {
     if (picked.length >= 20) break;
     const t = BY_ID[id];
@@ -117,34 +189,48 @@ export function shortlistTemplates(question, answer, knowledge = '', thread = ''
   return picked.length ? picked.slice(0, 20) : VISUAL_TEMPLATES.slice(0, 20);
 }
 
-export function buildPrompt(candidates, { explicitDraw = false, hasCurrentVisual = false, wantDetailed = false } = {}) {
+export function buildPrompt(candidates, { explicitDraw = false, hasCurrentVisual = false, wantDetailed = false, drilldown = false, focusLabel = '', topicSwitch = false, refineLayout = false, currentVisual = null } = {}) {
   const lines = candidates.map(t => {
     const countLabel = t.params && t.params.semantic ? '语义模板' : t.count;
     const hint = t.hint ? '|' + t.hint : '';
     return `${t.id}|${t.name}|${countLabel}${hint}`;
   }).join('\n');
-  const modeRule = explicitDraw
-    ? '【强制画图模式】用户已明确要求画图/重画/可视化：必须从下方候选预制模板中选一个最贴合的模板画出完整新图覆盖旧图，绝对禁止返回 {"template":"none"}！'
-    : hasCurrentVisual
-      ? '【持续演进模式】当前屏幕已有图谱，画图是固定默认动作：请结合最近对话与当前已有图谱，持续把整个聊天思考脉络更新/丰富到最贴合的预制模板中；不要返回 none 清空画面。'
-      : '【默认画图模式】画图是本通话的固定默认动作（不是可选动作）：只要对话有任何实质主题、观点、方法、拆解或思考脉络，必须选一个最贴合的预制模板画出来；仅当整段对话完全是“你好/在吗/嗯/天气不错”等无主题寒暄时才返回 {"template":"none"}。';
+  const cur = currentVisual || {};
+  const currentSummary = hasCurrentVisual
+    ? `\n【当前画布】主题=${clean(cur.rootTitle || cur.title || '', 40)}；层级=${Array.isArray(cur.path) && cur.path.length ? cur.path.join(' > ') : (cur.title || '')}；模板=${cur.template || ''}；阶段=${(cur.phases || []).map(p => typeof p === 'string' ? p : p.label).filter(Boolean).join('、') || '无'}；角色=${(cur.roles || []).map(r => typeof r === 'string' ? r : r.label).filter(Boolean).join('、') || '无'}；节点=${(cur.items || []).map(i => i && i.label).filter(Boolean).slice(0, 10).join(' / ') || '无'}`
+    : '';
+  const modeRule = drilldown
+    ? `【聚焦拆解模式】用户正在拆解当前画布中的环节「${focusLabel || clean(cur.title || '', 20)}」。必须 action:"drilldown"，focus:"${focusLabel || clean(cur.title || '', 20)}"；template 必须沿用当前模板 ${cur.template || ''}；只展开这个环节的子步骤/细节（3-6 个节点、含开始/结束），泳道图沿用当前角色，不发明新角色；禁止重画全局、禁止换成别的模板/框架。`
+    : explicitDraw
+      ? '【明确画图模式】用户明确要求画图：必须输出图，action 用 "new_topic"（换话题/重新画）或 "update"（同一话题补充）；只画用户这轮指定的主题/部分，禁止擅自换成别的主题或框架。'
+      : topicSwitch
+        ? '【新话题模式】用户已切换到新话题：action:"new_topic"，只画新话题的最大概念/一级骨架（3-4 个高层要点，或 2-3 个主阶段）；不要展开细节，等后续追问某个环节再拆。'
+        : hasCurrentVisual
+          ? (refineLayout
+            ? '【整理当前画布】用户要求把当前图重新理顺：action:"update"，按当前画布已有节点/角色/阶段重新清晰排版，保持同一主题和模板，不引入新业务内容，禁止把用户对画布/连线的吐槽原话写进节点/标题/结论。'
+            : '【遵守当前画布】右侧是左侧回答的呈现，必须服从用户本轮意图：只有当用户明确要求展开/细化/补充结构，或本轮回答确实新增了与当前主题直接相关的关键结构时，才输出 action:"update" 或 "drilldown"；如果只是解释、追问、确认、闲聊、评论图表或补充一句背景，必须返回 {"action":"keep","template":"none"} 保留原图，禁止每轮自动重画/换模板。')
+          : '【首次出图】画布为空：只画本轮主题的最大概念/一级骨架（3-4 个核心节点或 2-3 个主阶段），细节从简；内容不足就返回 {"action":"keep","template":"none"}，不要编造结构。';
   const detailRule = wantDetailed
-    ? '用户明确要求复杂/全局/完整/丰满版：优先语义框架或 6-9 节点的丰富模板，把结构撑开写实。'
-    : '优先选择 4-6 个节点的清晰模板或对应语义框架，信息量充足、层次分明。';
+    ? '用户明确要求复杂/完整/丰满：可展开到 5-8 个节点，但仍只能使用回答/知识里明确出现的内容。'
+    : '一级骨架优先 3-4 个节点或 2-3 个主阶段，信息精炼，不主动展开细枝末节。';
   return [
-    `你是“全息可视化 Agent”，把实时语音对话与思考过程映射为 ${VISUAL_TEMPLATES.length} 套预制图形模板脚手架。`,
+    `你是“全息可视化 Agent”，把实时语音对话映射为 ${VISUAL_TEMPLATES.length} 套预制图形模板脚手架。`,
+    '【总原则：指哪打哪】右侧画布唯一职责是把左侧正在说的内容呈现出来：用户说哪个主题/环节就画哪个，不自由联想、不抢跑、不堆砌未说到的内容；用户没有要求改图时优先保留当前画布。',
     modeRule,
     detailRule,
-    '【咨询级内容规范】title 必须是结论式行动标题（一句话，≤26字，不是“流程图/现状分析”）；subtitle 写范围/口径（≤34字）；每个节点要 label（3-8字核心标题）+ detail（6-24字具体解释/动作/做法）；metric 可选（≤10字，出现数字必须来自用户问题/回答/知识结果，无数字依据则留空，绝不编造）；takeaway 写关键结论/卡点/建议（≤40字）；footnote 写来源/口径（≤32字）。',
-    '【语义框架路由】优先选择候选里的语义模板（TPS 精益屋、战略屋、波特五力、价值链、VSM、APQC、华为流程架构、系统/产品架构、用户旅程、泳道、BCG 等）。命中语义模板时，固定结构标签由系统按骨架锁定，你只填 detail/metric/业务实例；不能把屋顶/支柱/地基/中心或 BCG 象限乱改。',
-    '【流程图画法铁律】涉及角色/部门/系统/AI Agent 的流程：优先 swimlane_role 或 swimlane_agent。①左侧是角色泳道（roles 2-5 个，写责任主体不是动作；Agent/智能体/数字员工必须单独 type=agent 泳道），横向列是阶段 phases（2-4 个），按时间严格自左向右；②同一角色在不同阶段的活必须横向铺开，同一角色同一阶段最多一个活动，只有真正并行才共享同一阶段；③必须包含 kind:start（第一列）与 kind:end（最后一列），禁止孤立节点，所有活动都要有入边/出边；④正向连线必须左进右出（从源活动右边缘出发、进入目标活动左边缘），禁止穿过任何活动框或角色框；⑤驳回/返工必须连到更早步骤，会走全图上/下方通道，标签写“驳回/退回/返工/补材料”等；⑥决策节点必须有带“是/否/通过/驳回”等标签的分支；⑦节点 label 只写 3-8 字活动名，detail 写 6-24 字具体动作，禁止把说明塞进 label。',
-    '【高管决策摘要】除图形外，同时输出给高管看的 executive：recommendation 必须是一句可拍板的行动建议（不是标题复述，≤42字）；metrics 最多3个 {label≤8字,value≤10字}，value 里的每个数字必须原样出现在用户问题/助手回答/后台知识中；risks 最多3条前提/风险或边界条件（≤22字）；actions 最多3条下一步动作（≤22字）。没有依据就留空数组，绝不编造数字、风险或动作。',
-    '【语义模板输出方式】候选为“语义模板”时，按 hint 输出 blocks（如 roof/pillars/foundation/center、cells、layers、spokes、steps、sections、columns、stages/rows）或 roles/phases/items/edges；block 的 label 可省略（系统锁标准标签），你填 detail/metric/具体业务内容。普通模板 items 数量必须严格等于该模板数量。',
-    '严禁输出坐标、不得画图；所有内容必须来自用户问题、助手回答或后台知识结果，不得编造数字、来源、人物或机构。',
-    '候选模板（id|名称|数量或语义标记|结构提示）：',
+    currentSummary.trim(),
+    '【咨询级内容规范】title 是结论式行动标题（≤26字）；subtitle 写范围/口径（≤34字）；节点 label（3-8字）+ detail（6-24字，只能来自回答/知识）；metric 可选（数字必须原样来自原文，绝不编造）；takeaway 写关键结论或卡点（≤40字）；footnote 写来源/口径（≤32字）。',
+    '【反编造/反占位】只输出回答、知识或用户话语中明确说到的业务步骤、角色、模块、数字和结论；禁止输出“落地要点/核心目标与范围/关键拆解/结合场景持续细化/正在梳理核心结构/待补充/示例内容”等占位或示例词；回答没提到的不补，内容不足就 action:"keep"。禁止把用户对画布、连线、系统或模型的吐槽/提问/命令（如“线乱七八糟”“重新理一下”“不扯虚的”）写进图的标题、节点、takeaway 或 footnote；图里只放业务事实内容。',
+    '【人员画像规则】用户问人员情况/背景/团队/AI成熟度/干系人，或回答中出现具体人物及其背景：选 persona_maturity_map。people 只列问题/回答/知识中明确出现且描述了背景的人；name 可以留空（不要编造或根据姓名猜性别/年龄/性格），无姓名时用 role/tag 标识并保留 id；后续对话查到姓名时，把同一个人的 name 补上（沿用同一 id/role），系统会合并保留其他人。每人输出 {id, name, role, tag, avatar, maturity, contact}：maturity 只能取 待评估/探索/实践/引领（没提到填 待评估），contact 只能取 首次接触/接触中/长期合作（没提到填 首次接触），avatar 仅在用户明确说男/女时填 male/female，否则 neutral；role/tag 只写有依据内容。禁止输出关系连线，聚类由系统按坐标象限自动生成；没有具体人物或没有背景信息就 action:"keep" 或改用其他合适模板，不要硬造画像。',
+    '【模板选择铁律】角色/部门/跨部门/泳道/审批/工单/服务流程只选 swimlane_role，涉及 Agent/智能体/数字员工选 swimlane_agent；禁止选择 flow_swimlane4/6 通用双泳道。只有用户或回答明确提到华为/IPD/L1-L4 才可用 huawei_process_architecture；明确提到 APQC/PCF/流程分类才可用 apqc_process_architecture；明确提到 BCG/波士顿矩阵/五力/精益屋/战略屋/价值链/价值流/用户旅程等才用对应语义框架，普通流程/架构不要硬套专业框架。',
+    '【流程图画法铁律】泳道图：①左侧角色泳道（2-5 个责任主体，不写动作；Agent 单独 type=agent），横向阶段列（2-4 个）按时间自左向右；②同角色跨阶段横向铺开，同角色同阶段不堆叠；③必须含 kind:start 与 kind:end、无孤立节点；④正向连线左进右出，禁止穿过活动/角色实体；⑤驳回/返工连到更早步骤，走全图上下通道；⑥决策节点分支必须有标签；⑦label 只写活动名，detail 写动作，禁止把备注塞进 label。',
+    '【聚焦拆解规则】drilldown 时只画 focus 指定环节的子流程：保持当前模板与主题，标题包含「<环节> · 环节拆解」，节点只来自本轮回答；泳道图沿用当前图谱的角色，不发明新角色；子图也要有开始/结束。',
+    '【高管决策摘要】同时输出 executive：recommendation 一句可拍板建议（≤42字）；metrics 最多 3 个 {label,value}（数字必须原样出现在原文）；risks/actions 最多 3 条（≤22字）；没依据就空数组，绝不编造。',
+    '【语义模板输出方式】按 hint 输出 blocks 或 roles/phases/items/edges；固定结构标签由系统锁定；普通模板 items 数量严格等于模板数量。',
+    '严禁输出坐标；候选模板（id|名称|数量或语义标记|结构提示）：',
     lines,
-    '只输出严格 JSON：{"template":"模板id","title":"≤26字行动标题","kindLabel":"≤8字","subtitle":"≤34字","items":[{"id":"s1","role":"r1","stage":"p1","kind":"process","label":"3-8字","detail":"6-24字","metric":"可选","value":0,"display":"可选"}],"roles":[{"id":"r1","label":"角色","type":"human|agent|system"}],"phases":[{"id":"p1","label":"阶段"}],"edges":[{"from":"s1","to":"s2","label":"可选"}],"blocks":{},"takeaway":"≤40字","footnote":"≤32字","executive":{"recommendation":"≤42字行动建议","metrics":[{"label":"≤8字","value":"≤10字"}],"risks":["≤22字"],"actions":["≤22字"]},"note":"可选"}。'
-  ].join('\n');
+    '只输出严格 JSON：{"action":"new_topic|drilldown|update|keep","focus":"drilldown时的环节名","template":"模板id或none","title":"≤26字","kindLabel":"≤8字","subtitle":"≤34字","items":[{"id":"s1","role":"r1","stage":"p1","kind":"process","label":"3-8字","detail":"6-24字","metric":"可选"}],"roles":[{"id":"r1","label":"角色","type":"human|agent|system"}],"phases":[{"id":"p1","label":"阶段"}],"edges":[{"from":"s1","to":"s2","label":"可选"}],"blocks":{},"takeaway":"≤40字","footnote":"≤32字","executive":{"recommendation":"≤42字","metrics":[{"label":"≤8字","value":"≤10字"}],"risks":["≤22字"],"actions":["≤22字"]},"note":"可选"}。保留当前画布时只输出 {"action":"keep","template":"none"}。'
+  ].filter(Boolean).join('\n');
 }
 
 function resolveTemplate(templateId, itemCount, candidates = []) {
@@ -291,6 +377,109 @@ function normalizeSwimlaneSemantic(t, parsed, source) {
   return { roles, phases, items, edges, variant };
 }
 
+function personaMaturityValue(value) {
+  const raw = clean(value, 16);
+  if (/引领|标杆|领先|专家|成熟|高阶|深度应用/.test(raw)) return '引领';
+  if (/实践|落地|应用|进阶|中高|较好/.test(raw)) return '实践';
+  if (/探索|尝试|入门|初期|初步|了解|学习|起步/.test(raw)) return '探索';
+  return '待评估';
+}
+
+function personaContactValue(value) {
+  const raw = clean(value, 16);
+  if (/长期|深度|老友|核心|多年|长期合作/.test(raw)) return '长期合作';
+  if (/接触中|沟通|跟进|合作中|熟悉|多次|互动/.test(raw)) return '接触中';
+  return '首次接触';
+}
+
+function normalizePersonaScene(t, parsed, source) {
+  const pb = parsed.blocks && typeof parsed.blocks === 'object' && !Array.isArray(parsed.blocks) ? parsed.blocks : {};
+  const rawPeople = Array.isArray(parsed.people) ? parsed.people : (Array.isArray(pb.people) ? pb.people : []);
+  const hay = normalize(source);
+  const sentences = String(source || '').split(/[。；;\n]+/).filter(Boolean);
+  const people = [];
+  const seen = new Set();
+  for (let index = 0; index < rawPeople.length; index++) {
+    const raw = rawPeople[index];
+    const obj = raw && typeof raw === 'object' ? raw : { name: raw };
+    const rawName = clean(obj.name || obj.label || obj.person, 14);
+    const rawRole = clean(obj.role || obj.title || obj.identity || '', 18);
+    const rawTag = clean(obj.tag || obj.note || obj.detail || obj.background || '', 24);
+    const rawId = clean(obj.id, 20);
+    const name = rawName && hay.includes(normalize(rawName)) ? rawName : '';
+    const localKey = name || rawRole || rawTag;
+    const local = localKey
+      ? (sentences.filter(line => line.includes(localKey)).join('；') || source)
+      : source;
+    const role = rawRole && grounded(rawRole, local) ? rawRole : '';
+    const tag = rawTag && grounded(rawTag, local) ? rawTag : '';
+    // An unnamed placeholder is allowed only when it carries a grounded role or tag from the answer.
+    if (!name && !role && !tag) continue;
+    const id = rawId || (name ? 'n:' + normalize(name) : 'r:' + normalize(role || tag || ('anon' + index)));
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const avatarRaw = String(obj.avatar || obj.gender || '').toLowerCase();
+    const wantsFemale = /female|woman/.test(avatarRaw) || /女|女士|她/.test(local);
+    const wantsMale = /male|\bman\b/.test(avatarRaw) || /男|先生|他/.test(local);
+    const avatar = wantsFemale ? 'female' : (wantsMale ? 'male' : 'neutral');
+    let maturity = personaMaturityValue(obj.maturity || obj.level || obj.aiMaturity);
+    if (maturity === '引领' && !/引领|标杆|领先|专家|成熟|高阶/.test(local)) maturity = '待评估';
+    if (maturity === '实践' && !/实践|落地|应用|进阶|中高|较好/.test(local)) maturity = '待评估';
+    if (maturity === '探索' && !/探索|尝试|入门|初期|初步|了解|学习|起步/.test(local)) maturity = '待评估';
+    let contact = personaContactValue(obj.contact || obj.stage || obj.relation || obj.familiarity);
+    if (contact === '长期合作' && !/长期|深度|老友|核心|多年/.test(local)) contact = '首次接触';
+    if (contact === '接触中' && !/接触中|沟通|跟进|合作中|熟悉|多次|互动/.test(local)) contact = '首次接触';
+    people.push({
+      id,
+      name,
+      ...(role ? { role } : {}),
+      ...(tag ? { tag } : {}),
+      avatar,
+      maturity,
+      contact
+    });
+    if (people.length >= 10) break;
+  }
+  if (!people.length) return null;
+  return { layout: 'persona', blocks: { people, xAxis: '首次接触 → 长期合作', yAxis: 'AI 成熟度' } };
+}
+
+function mergePersonaBlocks(currentVisual, scene) {
+  const oldPeople = Array.isArray(currentVisual?.people) ? currentVisual.people : [];
+  const nextPeople = Array.isArray(scene?.slots?.blocks?.people) ? scene.slots.blocks.people : [];
+  if (!oldPeople.length) return scene;
+  const merged = oldPeople.map(old => ({ ...old }));
+  const match = (old, incoming) => {
+    if (incoming.id && old.id && incoming.id === old.id) return true;
+    if (incoming.name && old.name && incoming.name === old.name) return true;
+    if (incoming.role && old.role && incoming.role === old.role && (!old.name || !incoming.name)) return true;
+    if (!old.name && old.role && incoming.role && old.role === incoming.role) return true;
+    return false;
+  };
+  const consumed = new Set();
+  for (const incoming of nextPeople) {
+    let idx = merged.findIndex(old => match(old, incoming));
+    if (idx >= 0) {
+      const old = merged[idx];
+      merged[idx] = {
+        ...old,
+        ...incoming,
+        id: old.id || incoming.id,
+        name: incoming.name || old.name || '',
+        role: incoming.role || old.role || '',
+        tag: incoming.tag || old.tag || '',
+        avatar: incoming.avatar && incoming.avatar !== 'neutral' ? incoming.avatar : (old.avatar || incoming.avatar || 'neutral'),
+        maturity: incoming.maturity && incoming.maturity !== '待评估' ? incoming.maturity : (old.maturity || incoming.maturity),
+        contact: incoming.contact && incoming.contact !== '首次接触' ? incoming.contact : (old.contact || incoming.contact)
+      };
+      consumed.add(incoming);
+    }
+  }
+  for (const incoming of nextPeople) if (!consumed.has(incoming)) merged.push({ ...incoming });
+  scene.slots.blocks.people = merged.slice(0, 10);
+  return scene;
+}
+
 function normalizeSemanticScene(t, parsed, source) {
   const layout = t.params?.layout || 'grid';
   const pb = parsed.blocks && typeof parsed.blocks === 'object' && !Array.isArray(parsed.blocks) ? parsed.blocks : {};
@@ -304,6 +493,11 @@ function normalizeSemanticScene(t, parsed, source) {
     const s = normalizeSwimlaneSemantic(t, parsed, source);
     if (!s) return null;
     return { layout, blocks: {}, roles: s.roles, phases: s.phases, items: s.items, edges: s.edges };
+  }
+  if (layout === 'persona') {
+    const p = normalizePersonaScene(t, parsed, source);
+    if (!p) return null;
+    return { layout, blocks: p.blocks };
   }
   if (layout === 'house') {
     blocks.roof = mergeBlock(sk.roof || { id: 'roof', label: '屋顶' }, pick('roof') || parsed.roof, source, 42);
@@ -630,9 +824,11 @@ export function normalizeTemplateScene(parsed, source, candidates = []) {
       derived: !grounded(label, source)
     });
   }
-  t = rematchTemplateForCount(t, items.length, candidates);
+  const groundedItems = items.filter(item => !item.derived);
+  if (groundedItems.length < 2) return null;
+  t = rematchTemplateForCount(t, groundedItems.length, candidates);
   if (!t) return null;
-  const bounded = items.slice(0, t.count);
+  const bounded = groundedItems.slice(0, t.count);
   const need = Math.ceil(t.count * 0.7);
   if (bounded.length < Math.min(t.count, Math.max(2, need))) return null;
   const executive = normalizeExecutive(parsed, {
@@ -658,12 +854,17 @@ export function normalizeTemplateScene(parsed, source, candidates = []) {
 }
 
 function extractClauses(text) {
-  const raw = String(text || '').split(/[。！？!?；;\n]+/).map(s => clean(s, 60)).filter(s => s.length >= 4);
+  const raw = String(text || '').split(/[。！？!?；;\n]+/).map(s => clean(s, 80)).filter(s => s.length >= 4);
   const out = [];
   for (const sentence of raw) {
-    const subs = sentence.split(/[，,、：:]+/).map(s => clean(s, 30)).filter(s => s.length >= 2);
-    if (subs.length >= 2) {
-      out.push({ label: subs[0].slice(0, 10), sub: subs.slice(1).join('·').slice(0, 24) });
+    const parts = sentence.split(/[，,、：:]+/).map(s => clean(s, 30)).filter(s => s.length >= 2);
+    const shortParts = parts.map(part => part.replace(/^(包括|包含|分为|主要有|主要含|第一步是?|一是|二是|三是)/, '').trim()).filter(part => part.length >= 2);
+    if (shortParts.length >= 3 && shortParts.every(part => part.length <= 12)) {
+      for (const part of shortParts) out.push({ label: part.slice(0, 10), sub: '' });
+      continue;
+    }
+    if (parts.length >= 2) {
+      out.push({ label: parts[0].slice(0, 10), sub: parts.slice(1).join('·').slice(0, 24) });
     } else if (sentence.length >= 4) {
       out.push({ label: sentence.slice(0, 10), sub: sentence.length > 10 ? sentence.slice(10, 28) : '' });
     }
@@ -678,19 +879,60 @@ function extractClauses(text) {
   return uniq;
 }
 
+function extractRolesFromText(text) {
+  const source = String(text || '');
+  const found = [];
+  const re = /(?:^|[，,。；;、\s])([\u4e00-\u9fa5A-Za-z]{2,6})(?:提交|录入|登记|受理|审核|复核|处理|分级|确认|打包|拣货|发货|签收|归档|回访|负责|审批|发起|跟进|执行)/g;
+  let m;
+  while ((m = re.exec(source))) {
+    const label = clean(m[1], 12);
+    if (!label || /^(开始|结束|然后|最后|首先|包括|包含|流程)$/.test(label)) continue;
+    if (!found.includes(label)) found.push(label);
+  }
+  return found.slice(0, 5);
+}
+
 function fallbackSemanticParsed(t, q, answer, knowledge, clauses) {
   const layout = t.params?.layout || '';
   const sk = t.skeleton || {};
-  const base = { template: t.id, title: clean(q || t.name, 26), kindLabel: t.name, takeaway: '', footnote: '' };
+  const topicTitle = clean(String(q || '').replace(/^(请|帮我|帮忙|麻烦)?\s*(画|绘制|生成|做|整理|梳理|拆解|展开)(一下|一个|一张|个|张)?/, ''), 26) || clean(q || t.name, 26);
+  const base = { template: t.id, title: topicTitle, kindLabel: t.name, takeaway: '', footnote: '' };
   const detailClauses = clauses.slice(0, 5).map(c => ({ label: c.label, detail: c.sub || '', metric: '' }));
+  if (layout === 'persona') return null;
   if (layout === 'swimlane') {
     const sk2 = sk || {};
-    const wantAgent = t.id === 'swimlane_agent' || /Agent|智能体|数字员工|人机协同/.test(String(q) + String(answer));
-    const roles = Array.isArray(sk2.fixedRoles) ? sk2.fixedRoles.map((label, i) => ({ id: 'r' + (i + 1), label, type: (sk2.fixedTypes && sk2.fixedTypes[i]) || 'human' })) : [{ id: 'r1', label: '发起人', type: 'human' }, { id: 'r2', label: '处理人', type: 'human' }, ...(wantAgent ? [{ id: 'agent', label: 'Agent', type: 'agent' }] : [])];
-    const phases = [{ id: 'p1', label: '准备' }, { id: 'p2', label: '执行' }, { id: 'p3', label: '复核' }, { id: 'p4', label: '完成' }];
-    const body = clauses.slice(0, 6).map((c, i) => ({ id: 's' + (i + 2), role: roles[i % roles.length].id, stage: phases[Math.min(phases.length - 1, 1 + Math.floor(i * (phases.length - 1) / Math.max(1, Math.min(6, clauses.length))))].id, label: c.label.slice(0, 8), detail: (c.sub || '').slice(0, 24), kind: 'process' }));
-    const startItem = { id: 's1', role: roles[0].id, stage: phases[0].id, label: '开始', detail: '触发流程', kind: 'start' };
-    const endItem = { id: 's' + (body.length + 2), role: roles[body.length ? (body.length % roles.length) : 0].id, stage: phases[phases.length - 1].id, label: '结束', detail: '完成归档', kind: 'end' };
+    const combined = String(q || '') + ' ' + String(answer || '') + ' ' + String(knowledge || '');
+    const wantAgent = t.id === 'swimlane_agent' || /Agent|智能体|数字员工|人机协同/.test(combined);
+    let roles;
+    if (Array.isArray(sk2.fixedRoles)) {
+      roles = sk2.fixedRoles.map((label, i) => ({ id: 'r' + (i + 1), label, type: (sk2.fixedTypes && sk2.fixedTypes[i]) || 'human' }));
+    } else {
+      const found = extractRolesFromText(combined);
+      if (found.length < 2) return null;
+      roles = found.map((label, i) => ({ id: 'r' + (i + 1), label, type: /agent|智能体|数字员工/i.test(label) ? 'agent' : 'human' }));
+      if (wantAgent && !roles.some(r => r.type === 'agent')) {
+        if (roles.length >= 5) roles[roles.length - 1] = { id: 'agent', label: 'Agent', type: 'agent' };
+        else roles.push({ id: 'agent', label: 'Agent', type: 'agent' });
+      }
+    }
+    const phases = [{ id: 'p1', label: '受理' }, { id: 'p2', label: '处理' }, { id: 'p3', label: '确认' }];
+    const roleFor = (clause, index, total) => {
+      const text = (clause.label || '') + ' ' + (clause.sub || '');
+      const match = roles.find(role => text.includes(role.label));
+      if (match) return match.id;
+      return roles[Math.min(roles.length - 1, Math.floor(index * roles.length / Math.max(1, total)))].id;
+    };
+    const chosen = clauses.slice(0, 6);
+    const body = chosen.map((c, i) => ({
+      id: 's' + (i + 2),
+      role: roleFor(c, i, chosen.length),
+      stage: phases[Math.min(phases.length - 1, Math.floor(i * phases.length / Math.max(1, chosen.length)))].id,
+      label: c.label.slice(0, 8),
+      detail: (c.sub || '').slice(0, 24),
+      kind: 'process'
+    }));
+    const startItem = { id: 's1', role: roles[0].id, stage: phases[0].id, label: '开始', detail: '', kind: 'start' };
+    const endItem = { id: 's' + (body.length + 2), role: body.length ? body[body.length - 1].role : roles[0].id, stage: phases[phases.length - 1].id, label: '结束', detail: '', kind: 'end' };
     const items = [startItem, ...body, endItem];
     const edges = items.slice(0, -1).map((it, i) => ({ from: it.id, to: items[i + 1].id, label: '' }));
     return { ...base, roles, phases, items, edges };
@@ -725,24 +967,7 @@ function fallbackScene(question, answer, knowledge, thread, source) {
   if (body.length < 4) return null;
   const candidates = shortlistTemplates(question, answer, knowledge, thread);
   let clauses = extractClauses(answer || knowledge);
-  if (clauses.length < 2) clauses = extractClauses([question, answer, knowledge, thread].filter(Boolean).join('。'));
-  if (clauses.length < 2) {
-    const qClean = clean(question, 16);
-    if (qClean.length >= 2) {
-      clauses = [
-        { label: qClean.slice(0, 8), sub: '核心目标与范围' },
-        { label: '关键拆解', sub: clean(answer || knowledge || '正在梳理核心结构', 20) },
-        { label: '落地要点', sub: '结合场景持续细化' }
-      ];
-    } else {
-      return null;
-    }
-  }
-  if (clauses.length < 3) {
-    clauses = clauses.concat([
-      { label: '落地要点', sub: clean(answer || knowledge || '结合场景持续细化', 20) }
-    ]).slice(0, 3);
-  }
+  if (clauses.length < 2) return null;
   const semCandidate = candidates.find(t => t.params && t.params.semantic);
   if (semCandidate) {
     try {
@@ -781,6 +1006,176 @@ function makeTimeout(signal, timeoutMs) {
   return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+function parentRolesOf(currentVisual) {
+  const roles = Array.isArray(currentVisual?.roles) ? currentVisual.roles : [];
+  return roles.map((role, index) => {
+    if (typeof role === 'string') return { id: 'pr' + (index + 1), label: role, type: 'human' };
+    const label = clean(role?.label || role?.name, 16);
+    if (!label) return null;
+    return { id: clean(role?.id, 24) || ('pr' + (index + 1)), label, type: role?.type === 'agent' ? 'agent' : (role?.type === 'system' ? 'system' : 'human') };
+  }).filter(Boolean);
+}
+
+function ensureSwimlaneScene(scene, ctx = {}) {
+  if (!scene || scene.kind !== 'semantic' || !scene.slots || scene.slots.layout !== 'swimlane') return scene;
+  const s = scene.slots;
+  let roles = Array.isArray(s.roles) ? s.roles.map(r => ({ ...r })).filter(r => r && r.id && r.label) : [];
+  let phases = Array.isArray(s.phases) ? s.phases.map(p => ({ ...p })).filter(p => p && p.id && p.label) : [];
+  let items = Array.isArray(s.items) ? s.items.map(i => ({ ...i })).filter(i => i && i.label) : [];
+  if (!items.length) return scene;
+  if (!roles.length) roles = [{ id: 'r1', label: '处理方', type: 'human' }];
+  if (!phases.length) phases = [{ id: 'p1', label: '执行' }];
+  phases = phases.slice(0, 4);
+  const parent = ctx.drilldown ? (ctx.parentRoles || []) : [];
+  if (parent.length) {
+    const sourceText = [ctx.question, ctx.answer].filter(Boolean).join(' ');
+    const relevant = parent.filter(role => sourceText.includes(role.label));
+    const chosen = (relevant.length ? relevant : parent.slice(0, Math.min(3, parent.length))).map(role => ({ ...role }));
+    roles = chosen;
+    const byLabel = new Map(roles.map(role => [normalize(role.label), role]));
+    const groundedRole = (value) => {
+      const text = String(value || '');
+      for (const role of roles) if (text.includes(role.label)) return role.id;
+      return '';
+    };
+    const fallbackId = (ctx.ownerRoleId && roles.some(role => role.id === ctx.ownerRoleId)) ? ctx.ownerRoleId : roles[0].id;
+    items = items.map((item, index) => {
+      const direct = byLabel.get(normalize(item.role));
+      let roleId = direct ? direct.id : '';
+      if (!roleId) roleId = groundedRole(item.label + ' ' + (item.detail || ''));
+      if (!roleId) roleId = groundedRole(ctx.answer);
+      if (!roleId) roleId = index === 0 ? roles[0].id : fallbackId;
+      return { ...item, role: roleId };
+    });
+  }
+  const phaseIds = new Set(phases.map(p => p.id));
+  items = items.map((item, index) => phaseIds.has(item.stage) ? item : { ...item, stage: phases[Math.min(phases.length - 1, index % phases.length)].id });
+  const roleIds = new Set(roles.map(r => r.id));
+  items = items.map((item, index) => roleIds.has(item.role) ? item : { ...item, role: roles[Math.min(roles.length - 1, index % roles.length)].id });
+  const startItem = items.find(item => item.kind === 'start');
+  const endItem = [...items].reverse().find(item => item.kind === 'end');
+  const core = items.filter(item => item !== startItem && item !== endItem).slice(0, 6);
+  const ordered = [];
+  if (startItem) ordered.push(startItem);
+  ordered.push(...core);
+  if (endItem) ordered.push(endItem);
+  items = ordered;
+  if (!items.some(item => item.kind === 'start')) {
+    items.unshift({ id: '__start', role: items[0].role, stage: phases[0].id, label: '开始', detail: '', kind: 'start' });
+  }
+  if (!items.some(item => item.kind === 'end')) {
+    const last = items[items.length - 1];
+    items.push({ id: '__end', role: last.role, stage: phases[phases.length - 1].id, label: '结束', detail: '', kind: 'end' });
+  }
+  const ids = new Set(items.map(item => item.id));
+  let edges = (Array.isArray(s.edges) ? s.edges : []).filter(e => e && ids.has(e.from) && ids.has(e.to) && e.from !== e.to).slice(0, 14);
+  if (!edges.length) for (let i = 0; i < items.length - 1; i++) edges.push({ from: items[i].id, to: items[i + 1].id, label: '' });
+  const start = items.find(item => item.kind === 'start');
+  const end = [...items].reverse().find(item => item.kind === 'end');
+  if (start && !edges.some(e => e.from === start.id)) {
+    const next = items.find(item => item.id !== start.id);
+    if (next) edges.unshift({ from: start.id, to: next.id, label: '' });
+  }
+  if (end && !edges.some(e => e.to === end.id)) {
+    const prev = [...items].reverse().find(item => item.id !== end.id);
+    if (prev) edges.push({ from: prev.id, to: end.id, label: '' });
+  }
+  s.roles = roles; s.phases = phases; s.items = items; s.edges = edges;
+  return scene;
+}
+
+function fallbackSwimlaneDrilldown(question, answer, focusLabel, parentRoles, ownerRoleId) {
+  const clauses = extractClauses(answer || question).slice(0, 5);
+  if (clauses.length < 2) return null;
+  const roles = parentRoles && parentRoles.length
+    ? parentRoles.map(role => ({ ...role }))
+    : [{ id: 'r1', label: '处理方', type: 'human' }];
+  const owner = roles.find(role => role.id === ownerRoleId) || roles[0];
+  const phases = [{ id: 'p1', label: '输入' }, { id: 'p2', label: '执行' }, { id: 'p3', label: '确认' }];
+  const body = clauses.map((clause, index) => ({
+    id: 'd' + (index + 1),
+    role: owner.id,
+    stage: phases[Math.min(2, 1 + Math.floor(index * 2 / Math.max(1, clauses.length)))].id,
+    label: clean(clause.label, 12),
+    detail: clean(clause.sub || '', 28),
+    kind: 'process'
+  }));
+  const items = [
+    { id: '__start', role: owner.id, stage: phases[0].id, label: '开始', detail: '', kind: 'start' },
+    ...body,
+    { id: '__end', role: owner.id, stage: phases[2].id, label: '结束', detail: '', kind: 'end' }
+  ];
+  const edges = items.slice(0, -1).map((item, index) => ({ from: item.id, to: items[index + 1].id, label: '' }));
+  return normalizeTemplateScene({
+    template: 'swimlane_role', action: 'drilldown', focus: focusLabel,
+    title: clean((focusLabel || '当前环节') + ' · 环节拆解', 28), kindLabel: '环节拆解',
+    roles, phases, items, edges
+  }, [question, answer].filter(Boolean).join('\n'), []);
+}
+
+function applyVisualContext(scene, ctx = {}) {
+  if (!scene) return scene;
+  const { currentVisual, drilldown, focusLabel, action, topicSwitch, hasCurrent } = ctx;
+  if (drilldown && currentVisual) {
+    const label = clean(focusLabel || clean(currentVisual?.focus, 16) || currentVisual.title || '当前环节', 18);
+    const parentTitle = clean(currentVisual.rootTitle || currentVisual.title || '', 30);
+    const parentPath = Array.isArray(currentVisual.path) && currentVisual.path.length
+      ? currentVisual.path.slice(-3)
+      : (currentVisual.title ? [currentVisual.title] : []);
+    const path = [...parentPath.filter(item => item !== label), label].filter(Boolean).slice(-4);
+    scene.action = 'drilldown';
+    scene.focus = { mode: 'drilldown', label, parentTitle, parentTemplate: currentVisual.template || '', path };
+    scene.path = path;
+    scene.rootTitle = parentTitle || label;
+    if (label && !String(scene.title || '').includes(label)) scene.title = clean(label + ' · 环节拆解', 30);
+    if (scene.slots) {
+      scene.slots.action = 'drilldown';
+      scene.slots.focus = scene.focus;
+      scene.slots.path = path;
+      scene.slots.rootTitle = scene.rootTitle;
+      scene.slots.title = scene.title;
+    }
+    return scene;
+  }
+  const rootAction = action || (topicSwitch || !hasCurrent ? 'new_topic' : 'update');
+  const isRoot = rootAction === 'new_topic' || topicSwitch || !hasCurrent;
+  const parentPath = Array.isArray(currentVisual?.path) && currentVisual.path.length ? currentVisual.path : [];
+  const rootTitle = isRoot ? (scene.title || currentVisual?.rootTitle || '') : (currentVisual?.rootTitle || currentVisual?.title || scene.title || '');
+  const path = isRoot ? [rootTitle || scene.title] : (parentPath.length ? parentPath : [rootTitle || scene.title]);
+  scene.action = rootAction;
+  scene.path = path;
+  scene.rootTitle = rootTitle;
+  if (scene.slots) {
+    scene.slots.action = rootAction;
+    scene.slots.path = path;
+    scene.slots.rootTitle = rootTitle;
+  }
+  return scene;
+}
+
+function rebuildFlowFromCurrent(currentVisual, source) {
+  const items = (currentVisual?.items || []).filter(item => item && item.label).slice(0, 7).map(item => ({
+    label: item.label,
+    ...(item.detail ? { detail: item.detail } : {}),
+    ...(item.metric ? { metric: item.metric } : {})
+  }));
+  if (items.length < 2) return null;
+  const count = items.length;
+  const candidates = VISUAL_TEMPLATES.filter(t => t.family === 'flow' && !/^flow_swimlane/.test(t.id));
+  let template = /^flow_/.test(String(currentVisual.template || '')) ? BY_ID[currentVisual.template] : null;
+  if (!template || template.count !== count) {
+    template = BY_ID['flow_h' + count] || BY_ID['flow_snake' + count] || candidates.find(t => t.count === count) || BY_ID.flow_h4;
+  }
+  if (!template) return null;
+  const textSource = [currentVisual.title || '', ...items.map(item => item.label + ' ' + (item.detail || ''))].join('\n');
+  const scene = normalizeTemplateScene({
+    action: 'update', template: template.id, title: currentVisual.title || template.name,
+    kindLabel: currentVisual.kindLabel || template.name, items
+  }, textSource, candidates);
+  if (!scene) return null;
+  return applyVisualContext(scene, { currentVisual, action: 'update', hasCurrent: true });
+}
+
 export function createVisualPlanner({ config = {}, logger = () => {}, fetchImpl = fetch } = {}) {
   const chat = config.chat || {};
   const timeoutMs = Number(config.visual?.timeoutMs || 11000);
@@ -795,18 +1190,52 @@ export function createVisualPlanner({ config = {}, logger = () => {}, fetchImpl 
     const q = clean(question, 600);
     if (!chat.apiKey || !chat.endpoint || config.visual?.enabled === false) return null;
     if (isExplicitClearVisualRequest(q)) return { kind: 'none', explicit: true, clear: true, source: 'model' };
-    const isDraw = explicitDraw || isExplicitDrawRequest(q);
     const hasCurrent = !!(currentVisual && currentVisual.template && currentVisual.kind && currentVisual.kind !== 'none');
+    if (hasCurrent && isVisualBackRequest(q)) return { kind: 'none', keep: true, back: true, source: 'model' };
+    const isDraw = explicitDraw || isExplicitDrawRequest(q);
+    const focusInfo = detectVisualFocus(q, text || knowledgeText, currentVisual);
+    const explicitTemplateChange = EXPLICIT_TEMPLATE_CHANGE_RE.test(q);
+    const refineLayout = hasCurrent && REFINE_LAYOUT_RE.test(q);
+    const drilldownCue = DRILL_CUE_RE.test(q) && /(这个|该|这一步|这步|环节|部分|模块|它|其中|往里|继续|再细|具体)/.test(q);
+    const focusLabel = focusInfo?.label || '';
+    const drilldown = !!(hasCurrent && !explicitTemplateChange && (focusLabel || drilldownCue));
+    const topicSwitch = hasCurrent ? isVisualTopicSwitch(q, currentVisual) : false;
     if (!isDraw && !hasCurrent && isPureSmallTalk(q, text || knowledgeText)) return null;
-    if (!isDraw && !q && text.length < 16 && knowledgeText.length < 16) return null;
+    if (!isDraw && !drilldown && !q && text.length < 16 && knowledgeText.length < 16) return null;
     const source = [q, text, knowledgeText, threadText].filter(Boolean).join('\n');
     const wantDetailed = DETAIL_CUES_RE.test(source);
-    const candidates = shortlistTemplates(q, text, knowledgeText, threadText);
-    const prompt = buildPrompt(candidates, { explicitDraw: isDraw, hasCurrentVisual: hasCurrent, wantDetailed });
+    const candidates = shortlistTemplates(q, text, knowledgeText, threadText, { currentTemplate: currentVisual?.template || '' });
+    const prompt = buildPrompt(candidates, {
+      explicitDraw: isDraw, hasCurrentVisual: hasCurrent, wantDetailed,
+      drilldown, focusLabel, topicSwitch, refineLayout, currentVisual
+    });
     const currentSummary = hasCurrent
-      ? `\n当前屏幕已有图谱：${currentVisual.template}（${currentVisual.title || currentVisual.kindLabel || ''}：${(currentVisual.items || []).map(x => x.label).join(' / ')}）`
+      ? `\n当前画布：主题=${currentVisual.rootTitle || currentVisual.title || ''}；层级=${(Array.isArray(currentVisual.path) && currentVisual.path.length ? currentVisual.path : [currentVisual.title || '']).join(' > ')}；模板=${currentVisual.template || ''}；角色=${(currentVisual.roles || []).map(r => typeof r === 'string' ? r : r.label).filter(Boolean).join('、') || '无'}；阶段=${(currentVisual.phases || []).map(p => typeof p === 'string' ? p : p.label).filter(Boolean).join('、') || '无'}；节点=${(currentVisual.items || []).map(x => x.label).join(' / ')}；人物=${(currentVisual.people || []).map(p => (p.name || '(待补姓名)') + (p.role ? '[' + p.role + ']' : '') + (p.id ? '#' + p.id : '')).join(' / ')}`
       : '';
     const startedAt = Date.now();
+    const keep = (reason) => {
+      logger(JSON.stringify({ event: 'visual_plan_keep', turn: String(turnId || '').slice(0, 12), reason, ms: Date.now() - startedAt }));
+      return { kind: 'none', keep: true, source: 'model' };
+    };
+    const parentRoles = parentRolesOf(currentVisual);
+    const ownerRoleId = (() => {
+      if (!currentVisual || !focusLabel) return '';
+      const item = (currentVisual.items || []).find(entry => entry && entry.label === focusLabel);
+      return item?.role || '';
+    })();
+    const buildDrilldownFallback = () => {
+      if (!currentVisual) return null;
+      if (String(currentVisual.template || '').startsWith('swimlane')) {
+        const focused = fallbackSwimlaneDrilldown(q, text || knowledgeText, focusLabel || currentVisual.title, parentRoles, ownerRoleId);
+        if (focused) {
+          ensureSwimlaneScene(focused, { drilldown: true, parentRoles, ownerRoleId, question: q, answer: text || knowledgeText });
+          return applyVisualContext(focused, { currentVisual, drilldown: true, focusLabel: focusLabel || currentVisual.title });
+        }
+        return null;
+      }
+      return null;
+    };
+    if (drilldown && !text && !knowledgeText) return keep('drilldown_without_content');
     try {
       const response = await fetchImpl(chat.endpoint, {
         method: 'POST',
@@ -822,8 +1251,9 @@ export function createVisualPlanner({ config = {}, logger = () => {}, fetchImpl 
             {
               role: 'user',
               content: [
-                '阶段：' + phase + (isDraw ? '（用户明确要求画图，覆盖旧图）' : (hasCurrent ? '（持续演进当前对话思考图谱）' : '（默认绘制对话思考图谱）')),
+                '阶段：' + phase + (drilldown ? '（聚焦拆解当前画布中的环节）' : (isDraw ? '（用户明确要求画图）' : (topicSwitch ? '（用户已切换话题）' : (hasCurrent ? '（当前已有画布，按用户意图决定保留/更新）' : '（首次出图）')))),
                 q ? '用户本轮说话：' + q : '',
+                focusLabel ? '用户聚焦环节：' + focusLabel : '',
                 knowledgeText ? '后台知识/结构结果：' + knowledgeText : '',
                 text ? '助手回答内容：' + text : '',
                 threadText ? '最近对话脉络：\n' + threadText : '',
@@ -835,33 +1265,77 @@ export function createVisualPlanner({ config = {}, logger = () => {}, fetchImpl 
       });
       if (!response.ok) {
         logger(JSON.stringify({ event: 'visual_plan_failed', turn: String(turnId || '').slice(0, 12), code: 'http_' + response.status }));
-        return isDraw ? fallbackScene(q, text, knowledgeText, threadText, source) : null;
+        if (drilldown) {
+          const fb = buildDrilldownFallback();
+          if (fb) return fb;
+          return keep('http_failed_keep_current');
+        }
+        if (isDraw || topicSwitch) return fallbackScene(q, text, knowledgeText, threadText, source);
+        return hasCurrent ? keep('http_failed_keep_current') : null;
       }
       const payload = await response.json();
       const content = payload?.choices?.[0]?.message?.content || '';
       let parsed = null;
       try { parsed = JSON.parse(typeof content === 'string' ? content : JSON.stringify(content)); } catch {}
-      const substantive = isDraw || text.length >= 28 || knowledgeText.length >= 22;
-      if (parsed && parsed.template === 'none') {
-        if (!isDraw && !hasCurrent && !substantive) {
-          return { kind: 'none', explicit: true, clear: false, source: 'model' };
+      const parsedAction = String(parsed?.action || '').toLowerCase();
+      if (parsed?.template === 'none' || parsedAction === 'keep') {
+        if (drilldown) {
+          const fb = buildDrilldownFallback();
+          if (fb) return fb;
+          return keep('drilldown_keep');
         }
-        if (hasCurrent && !isDraw && text.length < 24 && knowledgeText.length < 20) {
-          return null; // Keep existing diagram on short continuation turns
+        if (refineLayout && currentVisual && /^flow_/.test(String(currentVisual.template || ''))) {
+          const rebuilt = rebuildFlowFromCurrent(currentVisual, source);
+          if (rebuilt) return rebuilt;
         }
+        if (!isDraw && !topicSwitch) return keep('model_keep');
+      }
+      if (hasCurrent && !drilldown && !isDraw && !topicSwitch && !explicitTemplateChange && !['update', 'new_topic'].includes(parsedAction)) {
+        return keep('model_no_explicit_change');
       }
       let scene = null;
       if (parsed && parsed.template && parsed.template !== 'none') {
         scene = normalizeTemplateScene(parsed, source, candidates);
       }
-      if (!scene && (isDraw || (!isPureSmallTalk(q, text || knowledgeText) && (text.length >= 20 || knowledgeText.length >= 16 || q.length >= 8)))) {
-        scene = fallbackScene(q, text, knowledgeText, threadText, source);
+      const swimlaneIntent = /(泳道|跨部门|角色|部门|岗位|交接|审批|工单|客服|主管)/.test([q, text, knowledgeText].join('\n'));
+      if (scene && /^flow_swimlane/.test(scene.template || '') && swimlaneIntent) scene = null;
+      if (drilldown && currentVisual) {
+        const currentTemplate = String(currentVisual.template || '');
+        if (currentTemplate.startsWith('swimlane')) {
+          if (!scene || scene.kind !== 'semantic' || scene.slots?.layout !== 'swimlane' || !String(scene.template || '').startsWith('swimlane')) {
+            scene = buildDrilldownFallback();
+          }
+          if (scene) {
+            ensureSwimlaneScene(scene, { drilldown: true, parentRoles, ownerRoleId, question: q, answer: text || knowledgeText });
+          }
+        } else if (scene && scene.template !== currentTemplate) {
+          scene = null;
+        }
+        if (!scene) return keep('drilldown_keep_current');
+        const declaredFocus = clean(parsed?.focus, 16);
+        scene = applyVisualContext(scene, {
+          currentVisual, drilldown: true, focusLabel: declaredFocus || focusLabel || currentVisual.title
+        });
+      } else {
+        if (!scene && (isDraw || topicSwitch || (!hasCurrent && !isPureSmallTalk(q, text || knowledgeText) && (text.length >= 20 || knowledgeText.length >= 16 || q.length >= 8)))) {
+          scene = fallbackScene(q, text, knowledgeText, threadText, source);
+        }
+        if (!scene) return hasCurrent ? keep('no_scene_keep_current') : null;
+        const action = topicSwitch || !hasCurrent || explicitTemplateChange
+          ? 'new_topic'
+          : (['update', 'new_topic'].includes(parsedAction) ? parsedAction : (isDraw ? 'update' : 'update'));
+        if (scene.template === 'persona_maturity_map' && hasCurrent && currentVisual.template === 'persona_maturity_map' && action !== 'new_topic') {
+          mergePersonaBlocks(currentVisual, scene);
+        }
+        ensureSwimlaneScene(scene, { drilldown: false, parentRoles: [], question: q, answer: text || knowledgeText });
+        applyVisualContext(scene, { currentVisual, drilldown: false, action, topicSwitch, hasCurrent });
       }
       if (scene) {
         logger(JSON.stringify({
           event: 'visual_planned', turn: String(turnId || '').slice(0, 12),
           template: scene.template, kind: scene.kind, items: scene.slots?.items?.length || 0,
-          candidates: candidates.length, explicitDraw: isDraw, ms: Date.now() - startedAt
+          candidates: candidates.length, explicitDraw: isDraw, drilldown, topicSwitch, action: scene.action || '',
+          ms: Date.now() - startedAt
         }));
       } else {
         logger(JSON.stringify({ event: 'visual_plan_empty', turn: String(turnId || '').slice(0, 12), candidates: candidates.length, ms: Date.now() - startedAt }));
@@ -869,8 +1343,13 @@ export function createVisualPlanner({ config = {}, logger = () => {}, fetchImpl 
       return scene;
     } catch (error) {
       logger(JSON.stringify({ event: 'visual_plan_failed', turn: String(turnId || '').slice(0, 12), code: String(error?.code || error?.message || 'error').slice(0, 60), ms: Date.now() - startedAt }));
+      if (drilldown) {
+        const fb = buildDrilldownFallback();
+        if (fb) return fb;
+        return keep('error_keep_current');
+      }
       if (isDraw && !signal?.aborted) return fallbackScene(q, text, knowledgeText, threadText, source);
-      return null;
+      return hasCurrent ? keep('error_keep_current') : null;
     }
   };
 }

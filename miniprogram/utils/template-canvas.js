@@ -183,6 +183,99 @@ function drawCard(ctx, part, p, now) {
   ctx.restore();
 }
 
+const AVATAR_PALETTES = [
+  { skin: '#f2d7bd', hair: '#2c2a33', cloth: '#3d8f9b' },
+  { skin: '#e8c4a2', hair: '#5a3a2a', cloth: '#4d7bd6' },
+  { skin: '#f6dfc9', hair: '#3a3340', cloth: '#8a6fd1' },
+  { skin: '#d9ad86', hair: '#241f26', cloth: '#c89c4c' },
+  { skin: '#f0d0b4', hair: '#6b4b3a', cloth: '#5fae86' },
+  { skin: '#e4b791', hair: '#2e2a35', cloth: '#c77d9b' }
+];
+
+function drawAvatar(ctx, part, p) {
+  const a = easeOut(clamp(p * 1.6, 0, 1));
+  const scale = 0.78 + 0.22 * easeBack(clamp(p * 1.35, 0, 1));
+  const r = part.r || 12;
+  const cx = part.cx, cy = part.cy;
+  const pal = AVATAR_PALETTES[(part.palette || 0) % AVATAR_PALETTES.length];
+  const style = part.avatar === 'female' ? 'female' : (part.avatar === 'male' ? 'male' : 'neutral');
+  ctx.save();
+  ctx.globalAlpha = a;
+  const glow = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, r * 1.9);
+  glow.addColorStop(0, part.glow || 'rgba(89,227,193,0.22)');
+  glow.addColorStop(1, 'rgba(89,227,193,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 1.9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+  // circular backdrop
+  const bg = ctx.createLinearGradient(-r, -r, r, r);
+  bg.addColorStop(0, 'rgba(14,40,58,0.96)');
+  bg.addColorStop(1, 'rgba(6,18,32,0.96)');
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, r - 1, 0, Math.PI * 2);
+  ctx.clip();
+  // shoulders
+  ctx.fillStyle = pal.cloth;
+  ctx.beginPath();
+  ctx.ellipse(0, r * 0.95, r * 0.86, r * 0.62, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // neck
+  ctx.fillStyle = pal.skin;
+  ctx.fillRect(-r * 0.16, r * 0.12, r * 0.32, r * 0.38);
+  // hair back for long styles
+  ctx.fillStyle = pal.hair;
+  if (style === 'female') {
+    ctx.beginPath();
+    ctx.ellipse(0, -r * 0.05, r * 0.5, r * 0.58, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // head
+  ctx.fillStyle = pal.skin;
+  ctx.beginPath();
+  ctx.arc(0, -r * 0.14, r * 0.37, 0, Math.PI * 2);
+  ctx.fill();
+  // hair top
+  ctx.fillStyle = pal.hair;
+  ctx.beginPath();
+  if (style === 'female') {
+    ctx.arc(0, -r * 0.24, r * 0.4, Math.PI * 0.98, Math.PI * 2.02);
+    ctx.quadraticCurveTo(r * 0.36, -r * 0.04, r * 0.22, -r * 0.4);
+    ctx.lineTo(-r * 0.22, -r * 0.4);
+    ctx.quadraticCurveTo(-r * 0.36, -r * 0.04, -r * 0.4, -r * 0.24);
+  } else if (style === 'male') {
+    ctx.arc(0, -r * 0.21, r * 0.385, Math.PI * 1.02, Math.PI * 1.98);
+    ctx.quadraticCurveTo(0, -r * 0.34, -r * 0.38, -r * 0.22);
+  } else {
+    ctx.arc(0, -r * 0.23, r * 0.39, Math.PI * 0.98, Math.PI * 2.02);
+    ctx.quadraticCurveTo(r * 0.2, -r * 0.36, -r * 0.2, -r * 0.36);
+  }
+  ctx.fill();
+  // simple eyes
+  ctx.fillStyle = 'rgba(32,28,32,0.78)';
+  ctx.beginPath();
+  ctx.arc(-r * 0.13, -r * 0.13, Math.max(0.7, r * 0.045), 0, Math.PI * 2);
+  ctx.arc(r * 0.13, -r * 0.13, Math.max(0.7, r * 0.045), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  // ring (dashed while identity is not yet known)
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.strokeStyle = part.color || C.teal;
+  ctx.lineWidth = 1.5;
+  if (part.unnamed) { ctx.setLineDash([3, 2.5]); ctx.globalAlpha = a * 0.78; }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
 function drawTag(ctx, part, p) {
   const e = easeOut(clamp(p, 0, 1));
   if (e <= 0) return;
@@ -344,18 +437,18 @@ function drawPathShape(ctx, part, p) {
   ctx.shadowBlur = 0;
   if (part.both) {
     const a = Math.atan2(draw[0][1] - draw[1][1], draw[0][0] - draw[1][0]);
-    drawArrowHead(ctx, draw[0][0], draw[0][1], a, color);
+    drawArrowHead(ctx, draw[0][0], draw[0][1], a, color, part.arrowSize);
   }
   if (part.arrow && f > 0.55) {
     const n = draw.length;
     const a = Math.atan2(draw[n - 1][1] - draw[n - 2][1], draw[n - 1][0] - draw[n - 2][0]);
-    drawArrowHead(ctx, draw[n - 1][0], draw[n - 1][1], a, color);
+    drawArrowHead(ctx, draw[n - 1][0], draw[n - 1][1], a, color, part.arrowSize);
   }
   ctx.restore();
 }
 
-function drawArrowHead(ctx, x, y, angle, color) {
-  const len = 5.2;
+function drawArrowHead(ctx, x, y, angle, color, size) {
+  const len = size || 5.2;
   ctx.beginPath();
   ctx.moveTo(x, y);
   ctx.lineTo(x - len * Math.cos(angle - 0.48), y - len * Math.sin(angle - 0.48));
@@ -584,6 +677,17 @@ function drawDecor(ctx, part) {
     ctx.lineWidth = 1;
     ctx.stroke();
     if (part.label) drawTextLines(ctx, part.x + 6, part.y + 3, part.w - 12, 14, part.label, 8.5, 500, C.dim, 'left', 1, 1);
+  } else if (type === 'panel') {
+    roundRect(ctx, part.x, part.y, part.w, part.h, part.r == null ? 10 : part.r);
+    ctx.fillStyle = part.fill || 'rgba(10,24,40,0.38)';
+    ctx.fill();
+    if (part.stroke) {
+      ctx.strokeStyle = part.stroke;
+      ctx.lineWidth = part.width || 1;
+      if (part.dash) ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   } else if (type === 'rail') {
     ctx.strokeStyle = part.color || C.strokeSoft;
     ctx.lineWidth = part.h || 1.4;
@@ -658,6 +762,7 @@ function drawPart(ctx, part, p, elapsed) {
   if (type === 'card') drawCard(ctx, part, p, elapsed);
   else if (type === 'text') drawText(ctx, part, p);
   else if (type === 'tag') drawTag(ctx, part, p);
+  else if (type === 'avatar') drawAvatar(ctx, part, p);
   else if (type === 'circle') drawCircle(ctx, part, p);
   else if (type === 'poly') drawPoly(ctx, part, p);
   else if (type === 'line' || type === 'curve' || type === 'path') drawPathShape(ctx, part, p);

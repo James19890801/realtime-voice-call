@@ -3352,6 +3352,42 @@ export const VISUAL_TEMPLATES = [
     ]
   },
   {
+    "id": "persona_maturity_map",
+    "family": "semantic",
+    "name": "人员画像分布图",
+    "desc": "blocks:people[name,role,avatar,maturity,contact,tag]",
+    "count": 0,
+    "params": {
+      "semantic": true,
+      "layout": "persona",
+      "category": "people"
+    },
+    "hint": "blocks:people[name,role,avatar,maturity,contact,tag]",
+    "skeleton": {
+      "yAxis": "AI 成熟度",
+      "xAxis": "首次接触 → 长期合作",
+      "quadrants": [
+        "高潜新锐",
+        "标杆引领",
+        "待评估 · 探索",
+        "深耕同行"
+      ]
+    },
+    "keywords": [
+      "人员画像",
+      "人物画像",
+      "人员情况",
+      "人员背景",
+      "团队画像",
+      "AI成熟度",
+      "成员画像",
+      "人才盘点",
+      "干系人",
+      "合作方画像",
+      "团队分布"
+    ]
+  },
+  {
     "id": "service_blueprint",
     "family": "semantic",
     "name": "服务蓝图",
@@ -3984,7 +4020,7 @@ export const VISUAL_TEMPLATES = [
 ];
 export const VISUAL_CATALOG = {
   "version": 2,
-  "count": 218,
+  "count": 219,
   "families": [
     "flow",
     "cycle",

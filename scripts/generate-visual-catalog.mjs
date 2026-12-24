@@ -206,6 +206,10 @@ sem('swimlane_role', '角色泳道流程', 'process', 'swimlane',
 sem('swimlane_agent', 'Agent 协同泳道', 'process', 'swimlane',
   'roles[2-5 含 agent],phases[2-4],items[3-8],edges',
   { variant:'agent', maxRoles:5, maxSteps:8 }, ['Agent','智能体','数字员工','AI流程','人机协同']);
+sem('persona_maturity_map', '人员画像分布图', 'people', 'persona',
+  'blocks:people[name,role,avatar,maturity,contact,tag]',
+  { yAxis:'AI 成熟度', xAxis:'首次接触 → 长期合作', quadrants:['高潜新锐','标杆引领','待评估 · 探索','深耕同行'] },
+  ['人员画像','人物画像','人员情况','人员背景','团队画像','AI成熟度','成员画像','人才盘点','干系人','合作方画像','团队分布']);
 sem('service_blueprint', '服务蓝图', 'process', 'swimlane',
   'roles[客户,前台,后台,支持],phases[2-4],items,edges',
   { variant:'blueprint', maxRoles:4, maxSteps:7, fixedRoles:['客户','前台','后台','支持'], fixedTypes:['human','human','human','system'] }, ['服务蓝图','蓝图']);

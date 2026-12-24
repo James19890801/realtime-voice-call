@@ -17,7 +17,7 @@ test('shortlist keeps candidate templates bounded and includes specialist famili
   assert.ok(strat.some(t => t.family === 'pyramid'));
   const prompt = buildPrompt(strat);
   assert.ok(prompt.includes('pyramid_house5') || prompt.includes('pyramid_house4'));
-  assert.ok(prompt.length < 2600);
+  assert.ok(prompt.length < 5200);
 });
 
 test('builds a template scene and marks invented labels derived', async () => {
@@ -30,8 +30,8 @@ test('builds a template scene and marks invented labels derived', async () => {
   assert.equal(scene.template, 'flow_h4');
   assert.equal(scene.kind, 'flow');
   assert.equal(scene.source, 'model');
-  assert.deepEqual(scene.slots.items.map(n => n.label), ['问题清洗', '知识库', '灰度上线', '编造的步骤']);
-  assert.equal(scene.slots.items[3].derived, true);
+  assert.deepEqual(scene.slots.items.map(n => n.label), ['问题清洗', '知识库', '灰度上线']);
+  assert.ok(!scene.slots.items.some(n => n.label === '编造的步骤'));
   assert.equal(scene.slots.items[0].derived, false);
   assert.equal(scene.title, '客服AI落地');
 });
@@ -147,7 +147,8 @@ test('preserves active diagram on short continuation and clears only on explicit
     answer: '好的我们接着聊。',
     currentVisual
   });
-  assert.equal(keep, null);
+  assert.equal(keep.kind, 'none');
+  assert.equal(keep.keep, true);
 
   const cleared = await plannerNone({
     question: '把图关掉吧',
@@ -236,7 +237,7 @@ test('prompt includes swimlane flowchart drawing rules', () => {
   assert.match(prompt, /禁止穿过/);
   assert.match(prompt, /kind:start/);
   assert.match(prompt, /高管决策摘要/);
-  assert.match(prompt, /绝不编造数字/);
+  assert.match(prompt, /绝不编造/);
 });
 
 test('swimlane fallback always includes start and end nodes', async () => {
@@ -272,7 +273,7 @@ test('executive brief keeps grounded metrics and drops invented numbers', async 
   const planner = createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(content) });
   const scene = await planner({
     question: '客服 AI 怎么落地？',
-    answer: '建议先用 1 个高频场景试点 30 天，再决定是否扩量；需确认客户数据授权范围，第 30 天复盘转化率。'
+    answer: '建议先用 1 个高频场景试点 30 天，再决定是否扩量；落地分问题清洗、知识库、灰度上线、复盘扩量四步；需确认客户数据授权范围，第 30 天复盘转化率。'
   });
   assert.ok(scene.executive);
   assert.equal(scene.slots.executive.recommendation, content.executive.recommendation);
@@ -281,4 +282,75 @@ test('executive brief keeps grounded metrics and drops invented numbers', async 
   assert.equal(scene.executive.actions.length, 2);
   assert.match(scene.executive.boundary, /人工确认/);
   assert.equal(scene.executive.source, '来源：本轮讨论');
+});
+
+
+test('topic switch clears, while drilldown keeps parent template and roles', async () => {
+  const { isVisualTopicSwitch, buildPrompt } = await import('../src/visual-planner.mjs');
+  const currentVisual = {
+    template: 'swimlane_role', kind: 'semantic', kindLabel: '投诉流程', title: '客户投诉处理流程',
+    roles: [{ id: 'front', label: '一线客服', type: 'human' }, { id: 'qa', label: '质量主管', type: 'human' }],
+    phases: [{ id: 'p1', label: '受理' }, { id: 'p2', label: '复核' }],
+    items: [{ label: '登记受理', role: 'front', stage: 'p1', kind: 'start' }, { label: '人工复核', role: 'qa', stage: 'p2', kind: 'process' }],
+    path: ['客户投诉处理流程'], rootTitle: '客户投诉处理流程'
+  };
+  assert.equal(isVisualTopicSwitch('我们换个话题，聊聊组织变革', currentVisual), true);
+  assert.equal(isVisualTopicSwitch('拆一下人工复核这个环节', currentVisual), false);
+  assert.equal(isVisualTopicSwitch('它的风险是什么', currentVisual), false);
+
+  const content = {
+    action: 'drilldown', focus: '人工复核', template: 'swimlane_role', title: '人工复核细节',
+    roles: [{ id: 'x', label: '发起人', type: 'human' }, { id: 'y', label: '处理人', type: 'human' }],
+    phases: [{ id: 'p1', label: '核对' }, { id: 'p2', label: '研判' }, { id: 'p3', label: '确认' }],
+    items: [
+      { id: 's1', role: 'x', stage: 'p1', label: '证据核对', kind: 'process' },
+      { id: 's2', role: 'y', stage: 'p2', label: '风险判断', kind: 'process' },
+      { id: 's3', role: 'y', stage: 'p3', label: '方案确认', kind: 'process' }
+    ],
+    edges: [{ from: 's1', to: 's2' }, { from: 's2', to: 's3' }]
+  };
+  const planner = createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(content) });
+  const scene = await planner({
+    question: '先拆一下人工复核这个环节',
+    answer: '人工复核先核对证据，再判断风险，最后确认处理方案。',
+    currentVisual
+  });
+  assert.equal(scene.template, 'swimlane_role');
+  assert.equal(scene.action, 'drilldown');
+  assert.equal(scene.focus.label, '人工复核');
+  assert.ok(scene.title.includes('人工复核'));
+  assert.ok(scene.slots.roles.some(r => r.label === '一线客服' || r.label === '质量主管'));
+  assert.ok(!scene.slots.roles.some(r => r.label === '发起人'));
+  assert.equal(scene.slots.items[0].kind, 'start');
+  assert.equal(scene.slots.items.at(-1).kind, 'end');
+  assert.ok(scene.path.includes('人工复核'));
+
+  const prompt = buildPrompt(shortlistTemplates('拆人工复核', '', '', '', { currentTemplate: 'swimlane_role' }), {
+    hasCurrentVisual: true, drilldown: true, focusLabel: '人工复核', currentVisual
+  });
+  assert.match(prompt, /聚焦拆解模式/);
+  assert.match(prompt, /人工复核/);
+  assert.ok(!shortlistTemplates('画一个跨部门泳道流程', '客户提交订单，销售录入订单。').some(t => /^flow_swimlane/.test(t.id)));
+});
+
+test('plain follow-up keeps current diagram instead of redrawing', async () => {
+  const currentVisual = { template: 'flow_h4', kind: 'flow', title: '客服 AI 试点', items: [{ label: '问题清洗' }, { label: '知识库' }], path: ['客服 AI 试点'] };
+  const content = { template: 'flow_h3', title: '重画一张', items: [{ label: '问题清洗' }, { label: '知识库' }, { label: '灰度上线' }] };
+  const planner = createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(content) });
+  const scene = await planner({
+    question: '这个方案的风险是什么？',
+    answer: '主要风险是数据授权和知识库准确率，建议先小范围灰度。',
+    currentVisual
+  });
+  assert.equal(scene.kind, 'none');
+  assert.equal(scene.keep, true);
+});
+
+test('fallback never fabricates placeholder content', async () => {
+  const planner = createVisualPlanner({
+    config: baseConfig,
+    fetchImpl: async () => ({ ok: false, status: 503, async json() { return {}; } })
+  });
+  const scene = await planner({ question: '帮我画个流程图', answer: '嗯嗯好的。', explicitDraw: true });
+  assert.equal(scene, null);
 });
