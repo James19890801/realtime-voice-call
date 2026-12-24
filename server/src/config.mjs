@@ -33,7 +33,7 @@ export function loadConfig({ env = process.env, configPath = env.VOICE_CALL_CONF
     throw Object.assign(Error('voice_call_config_missing'), { code: 'config_missing' });
   }
   const root = serviceRootFor(configPath, env);
-  const speechRequestPath = file.speechModulePath || '/opt/voice-call/integrations/speech.mjs';
+  const speechRequestPath = file.speechModulePath || '/opt/voice-call/aliyun/voice-reply/speech.mjs';
   const persona = file.persona || readText(join(root, 'prompts', 'persona.md'), '');
   const voiceRules = file.voiceRules || readText(join(root, 'prompts', 'voice-rules.md'), '');
   const accessCode = env.VOICE_CALL_ACCESS_CODE ?? file.accessCode ?? '';
@@ -69,6 +69,7 @@ export function loadConfig({ env = process.env, configPath = env.VOICE_CALL_CONF
       allowTextInput: file.session?.allowTextInput === true || env.VOICE_CALL_ALLOW_TEXT === '1',
       greeting: file.session?.greeting !== false,
       greetingText: file.session?.greetingText || '喂，我是小詹，你说。',
+      detachGraceMs: Number(file.session?.detachGraceMs ?? env.VOICE_CALL_DETACH_GRACE_MS ?? 90_000),
       maxConcurrentCalls: Number(file.session?.maxConcurrentCalls || 4),
       sessionsPerIpPerWindow: Number(file.session?.sessionsPerIpPerWindow || 12),
       sessionsPerProfilePerWindow: Number(file.session?.sessionsPerProfilePerWindow || 10),
@@ -105,12 +106,13 @@ export function loadConfig({ env = process.env, configPath = env.VOICE_CALL_CONF
       maxChars: Number(file.voiceRoute?.maxChars ?? file.fastBrain?.maxChars ?? 80)
     },
     qca: {
+      enabled: file.qca?.enabled !== false,
       agentId: file.agentId || env.QCA_AGENT_ID || '',
       environmentId: file.environmentId || env.QCA_ENVIRONMENT_ID || '',
       pat: env.QCA_PAT || file.qcaPat || '',
-      runtimeModulePath: file.qcaRuntimePath || '/opt/voice-call/integrations/qoder-runtime.mjs',
-      toolPolicyModulePath: file.toolPolicyModulePath || '/opt/voice-call/integrations/qoder-tool-parameter-policy.mjs',
-      promptModulePath: file.promptModulePath || '/opt/voice-call/integrations/current-request-prompt.mjs',
+      runtimeModulePath: file.qcaRuntimePath || '/opt/voice-call/aliyun/qoder-runtime.mjs',
+      toolPolicyModulePath: file.toolPolicyModulePath || '/opt/voice-call/aliyun/qoder-tool-parameter-policy.mjs',
+      promptModulePath: file.promptModulePath || '/opt/voice-call/aliyun/current-request-prompt.mjs',
       timeoutMs: Number(file.qcaTimeoutMs || 45_000),
       fastEnabled: file.qcaFastEnabled !== false,
       fastModel: file.qcaFastModel || 'dfmodel',
@@ -143,16 +145,15 @@ export function loadConfig({ env = process.env, configPath = env.VOICE_CALL_CONF
     aiproAuth: {
       enabled: file.aiproAuth?.enabled !== false,
       keyFile: file.aiproAuth?.keyFile || env.VOICE_CALL_AIPRO_KEY_FILE || '/etc/voice-call/aipro-signing.key',
-      baseUrl: file.aiproAuth?.baseUrl || 'https://your-domain.example',
-      superadminIds: Array.isArray(file.aiproAuth?.superadminIds)
-        ? file.aiproAuth.superadminIds.map(String)
-        : String(env.VOICE_CALL_SUPERADMIN_IDS || '').split(',').map(s => s.trim()).filter(Boolean),
-      readerIds: Array.isArray(file.aiproAuth?.readerIds)
-        ? file.aiproAuth.readerIds.map(String)
-        : String(env.VOICE_CALL_READER_IDS || '').split(',').map(s => s.trim()).filter(Boolean)
+      baseUrl: file.aiproAuth?.baseUrl || 'https://your-domain.example'
     },
     policyDigest: createHash('sha256').update([persona, voiceRules].join('\n\n')).digest('hex'),
     metricsPath: env.VOICE_CALL_METRICS_PATH ?? file.metricsPath ?? '/var/lib/voice-call/metrics.sqlite',
+    visual: {
+      enabled: file.visual?.enabled !== false,
+      model: file.visual?.model || env.VOICE_CALL_VISUAL_MODEL || 'qwen-flash',
+      timeoutMs: Number(file.visual?.timeoutMs || 11000)
+    },
     h5Dir: file.h5Dir || join(SERVICE_ROOT, 'src', 'h5'),
     logLevel: env.VOICE_CALL_LOG_LEVEL || file.logLevel || 'info'
   };
@@ -192,8 +193,8 @@ export function validateRuntimeConfig(config) {
   }
   if (!config.sessionSecret || config.sessionSecret.length < 32) errors.push('session_secret_not_configured');
   if (!config.asr.apiKey) errors.push('dashscope_key_not_configured');
-  if (!config.tts.ownerVoice) errors.push('owner_voice_not_configured');
-  if (!config.qca.agentId || !config.qca.environmentId || !config.qca.pat) errors.push('qca_not_configured');
+  if (config.voiceEngine !== 'live' && !config.tts.ownerVoice) errors.push('owner_voice_not_configured');
+  if (config.qca?.enabled !== false && (!config.qca.agentId || !config.qca.environmentId || !config.qca.pat)) errors.push('qca_not_configured');
   if (!config.persona || !config.voiceRules) errors.push('prompts_not_configured');
   return errors;
 }

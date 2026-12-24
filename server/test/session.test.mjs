@@ -75,7 +75,7 @@ test('verified profile context is prefetched, awaited and injected into QCA', as
   assert.equal(await waitFor(() => ws.json('audio_end').length === 1), true);
   assert.equal(loaderCalls, 1);
   assert.equal(loadedProfile.id, 'p-1');
-  assert.match(calls.qca[0].message, /AI 学习中心姓名\+手机号验证/);
+  assert.match(calls.qca[0].message, /学习中心姓名\+手机号验证/);
   assert.match(calls.qca[0].message, /王五/);
   assert.match(calls.qca[0].context.profile, /最近在学流程管理/);
   session.close('test_done');
@@ -87,15 +87,15 @@ test('verified aipro capability is forwarded to QCA tool context', async () => {
     profile: { id: 'p-1', name: '测试用户' },
     aiproContext: {
       environmentVariables: { AIPRO_BASE_URL: 'https://your-domain.example', AIPRO_CAPABILITY: 'tok', AIPRO_MESSAGE_ID: 'm1' },
-      principal: { channel: 'wechat', senderId: 'owner_demo', role: 'superadmin' }
+      principal: { channel: 'wechat', senderId: 'owner-demo', role: 'superadmin' }
     }
   });
   await session.start();
   asr.emit('final', { text: '查一下当前报名人数' });
   assert.equal(await waitFor(() => ws.json('audio_end').length === 1), true);
   assert.equal(calls.qca[0].environmentVariables.AIPRO_CAPABILITY, 'tok');
-  assert.deepEqual(calls.qca[0].toolParameterContext, { channel: 'wechat', senderId: 'owner_demo', role: 'superadmin' });
-  assert.match(calls.qca[0].message, /aipro/);
+  assert.deepEqual(calls.qca[0].toolParameterContext, { channel: 'wechat', senderId: 'owner-demo', role: 'superadmin' });
+  assert.match(calls.qca[0].message, /\/data\/bin\/aipro/);
   session.close('test_done');
 });
 

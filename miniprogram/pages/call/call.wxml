@@ -68,7 +68,7 @@
       <view class="gate-card">
         <view class="pay-benefit">
           <text class="pay-title">与小詹实时语音对话</text>
-          <text class="pay-desc">报名 AI 私塾试听后即可开通，随时提问、随时打断。</text>
+          <text class="pay-desc">报名试听后即可开通，随时提问、随时打断。</text>
         </view>
         <button class="primary-pill" bindtap="copyEnrollLink">复制报名链接</button>
         <button class="ghost-pill" disabled="{{verifying}}" bindtap="retryVerify">
@@ -81,7 +81,7 @@
     </view>
   </scroll-view>
 
-  <view class="voice-view {{muted ? 'is-muted' : ''}} {{interruptedFlash ? 'is-flash' : ''}}" wx:else>
+  <view class="voice-view {{muted ? 'is-muted' : ''}} {{interruptedFlash ? 'is-flash' : ''}} {{holoOpen ? 'is-holo' : ''}} {{inCall ? 'is-in-call' : ''}}" wx:else>
     <view class="voice-stage">
       <view class="status-chip status-{{state}} {{muted ? 'status-muted' : ''}}">
         <view class="status-glyph">
@@ -99,63 +99,121 @@
         </view>
         <text class="status-text">{{muted ? '已静音' : stateLabel}}</text>
       </view>
-      <view class="cat-wrap cat-{{state}}">
-        <view class="cat-orbit"></view>
-        <view class="cat-warm-backglow"></view>
-        <view class="cat-aura"></view>
-        <view class="cat-ring ring-one"></view>
-        <view class="cat-ring ring-two"></view>
-        <view class="cat-shadow"></view>
-        <view class="cat-frame" style="transform: scale({{orbScale}});">
-          <view class="cat-frame-inner">
-            <image class="cat-img" src="/assets/cat.png" mode="aspectFill" />
-            <image wx:if="{{!catAnimFailed}}" class="cat-img cat-anim" src="/assets/cat-dance.webp" mode="aspectFill" binderror="onCatAnimError" />
-            <view class="cat-vignette"></view>
+
+      <view class="holo-avatar {{holoOpen ? 'is-visible' : ''}} {{state === 'speaking' ? 'is-speaking' : ''}} {{state === 'thinking' ? 'is-thinking' : ''}}">
+        <view class="holo-avatar-ring ring-a"></view>
+        <view class="holo-avatar-ring ring-b"></view>
+        <view class="holo-avatar-frame">
+          <image class="holo-avatar-img" src="/assets/cat.png" mode="aspectFill" />
+          
+          <view class="holo-avatar-vignette"></view>
+        </view>
+        <view class="holo-avatar-dot status-dot-{{state}}"></view>
+      </view>
+
+      <view class="cat-slot {{holoOpen ? 'is-compact' : ''}}">
+        <view class="cat-wrap cat-{{state}}">
+          <view class="cat-orbit"></view>
+          <view class="cat-warm-backglow"></view>
+          <view class="cat-aura"></view>
+          <view class="cat-ring ring-one"></view>
+          <view class="cat-ring ring-two"></view>
+          <view class="cat-shadow"></view>
+          <view class="cat-frame" style="transform: scale({{orbScale}});">
+            <view class="cat-frame-inner">
+              <image class="cat-img" src="/assets/cat.png" mode="aspectFill" />
+              <image wx:if="{{!catAnimFailed && !holoOpen && (state === 'speaking' || state === 'listening')}}" class="cat-img cat-anim" src="/assets/cat-dance.webp" mode="aspectFill" binderror="onCatAnimError" />
+              <view class="cat-vignette"></view>
+            </view>
           </view>
         </view>
       </view>
+
       <view class="timer-row {{inCall ? '' : 'timer-idle'}} {{muted ? 'timer-muted' : ''}}">
         <view class="timer-dot" wx:if="{{inCall}}"></view>
         <text class="timer">{{inCall ? timerText : (ended ? timerText : '随时开口 · 随时打断')}}</text>
         <text class="muted-tag" wx:if="{{muted}}">麦克风已关</text>
       </view>
       <view class="hint">{{hint}}</view>
-      <view class="caption-area">
-        <scroll-view class="caption-scroll" scroll-y enhanced scroll-with-animation scroll-top="{{captionScrollTop}}" show-scrollbar="{{false}}" bindtouchstart="onCaptionTouchStart" wx:if="{{userText || assistantText}}">
-          <view class="caption user {{userPartial ? 'is-partial' : ''}}" wx:if="{{userText}}">
-            <view class="caption-meta">
-              <text class="who">你</text>
-            </view>
-            <view class="bubble user-bubble">
-              <text>{{userText}}</text>
-              <text class="asr-cursor" wx:if="{{userPartial}}"></text>
+      <view class="hero-slogan" wx:if="{{!inCall}}">
+        <text class="caption-slogan">把小詹装进口袋 · 随时开口 · 随时打断</text>
+      </view>
+
+      <view class="holo-panel {{holoOpen ? 'is-open' : ''}} {{diagramActive ? 'has-diagram' : 'text-only'}} {{state === 'thinking' ? 'is-thinking' : ''}} {{captionExpanded ? 'caption-expanded' : ''}}" wx:if="{{inCall}}">
+        <view class="holo-grid"></view>
+        <view class="holo-corner tl"></view>
+        <view class="holo-corner tr"></view>
+        <view class="holo-corner bl"></view>
+        <view class="holo-corner br"></view>
+
+        <view class="holo-top">
+          <view class="holo-status">
+            <view class="holo-pulse"></view>
+            <text class="holo-status-text">{{diagramActive ? holoScene.kindLabel : stateLabel}}</text>
+            <text class="holo-title" wx:if="{{diagramActive && holoScene.title && !holoScene.rich}}">{{holoScene.title}}</text>
+          </view>
+          <view class="holo-top-right">
+            <text class="holo-code" wx:if="{{diagramActive}}">AI·GRAPH</text>
+            <view class="holo-caption-toggle" wx:if="{{diagramActive}}" bindtap="toggleCaptionSize">{{captionExpanded ? '图谱' : '字幕'}}</view>
+          </view>
+        </view>
+
+        <view class="holo-diagram-clip" wx:if="{{diagramActive}}" style="height:{{captionExpanded ? '0px' : (diagramH + 'px')}};">
+          <view class="holo-diagram-stage" style="width:{{diagramW}}px;height:{{diagramH}}px;">
+            <canvas type="2d" id="holoDiagramCanvas" class="diagram-canvas" style="width:{{diagramW}}px;height:{{diagramH}}px;"></canvas>
+            <view class="diagram-labels">
+              <view wx:for="{{diagramLabels}}" wx:key="id" class="diagram-label {{item.derived ? 'is-derived' : ''}}" style="left:{{item.x}}px;top:{{item.y}}px;width:{{item.w}}px;height:{{item.h}}px;font-size:{{item.fontPx || 11}}px;">
+                <text>{{item.text}}</text>
+              </view>
             </view>
           </view>
-          <view class="caption assistant caption-enter {{assistantTurnId && assistantTurnId === speakingTurnId ? 'is-live' : ''}}" wx:if="{{assistantText}}" data-turn="{{assistantTurnId}}">
-            <view class="caption-meta">
-              <view class="who-group">
-                <view class="who-dot"></view>
-                <text class="who">小詹 · AI 生成</text>
-              </view>
-              <view class="concept-entry {{showConceptGuide ? 'is-guide' : ''}}" wx:if="{{turnConcepts.length > 0}}" bindtap="openTurnConcepts" hover-class="concept-entry-press">
-                <text class="concept-entry-star">✦</text>
-                <text class="concept-entry-text">{{showConceptGuide ? '轻点亮词看详解' : (turnConcepts.length + ' 个概念')}}</text>
-              </view>
-            </view>
-            <view class="bubble assistant-bubble" wx:if="{{assistantSegments.length > 0}}">
-              <block wx:for="{{assistantSegments}}" wx:key="key">
-                <text wx:if="{{item.type === 'text'}}">{{item.text}}</text>
-                <text wx:else class="concept-token {{item.isFirstSeen ? 'is-lit' : 'is-repeat'}} {{item.isViewed ? 'is-viewed' : ''}} {{activeConceptId === item.id ? 'is-active' : ''}}" style="{{item.isFirstSeen ? ('animation-delay:' + item.sparkDelayMs + 'ms;') : ''}}" data-id="{{item.id}}" bindtap="onConceptTap">{{item.text}}<text wx:if="{{item.isFirstSeen && !item.isViewed}}" class="concept-spark-dot">✦</text></text>
-              </block>
-            </view>
-            <view class="bubble assistant-bubble" wx:else>
-              <text>{{assistantText}}</text>
-            </view>
-          </view>
-          <view class="caption-sentinel"></view>
-        </scroll-view>
+        </view>
+
         <view class="caption-empty" wx:if="{{!userText && !assistantText}}">
           <text class="caption-slogan">把小詹装进口袋 · 随时开口 · 随时打断</text>
+        </view>
+        <view class="holo-caption-mask" wx:if="{{userText || assistantText}}">
+          <scroll-view class="caption-scroll" scroll-y enhanced scroll-with-animation scroll-top="{{captionScrollTop}}" show-scrollbar="{{false}}" bindtouchstart="onCaptionTouchStart">
+            <view class="caption-scroll-inner" style="padding:{{captionPad || 140}}px 0;">
+            <view class="caption user {{userPartial ? 'is-partial' : ''}}" wx:if="{{userText}}">
+              <view class="caption-meta">
+                <text class="who">你</text>
+              </view>
+              <view class="bubble user-bubble">
+                <text>{{userText}}</text>
+                <text class="asr-cursor" wx:if="{{userPartial}}"></text>
+              </view>
+            </view>
+            <view class="caption assistant caption-enter {{assistantTurnId && assistantTurnId === speakingTurnId ? 'is-live' : ''}} {{holoGlitch ? 'is-glitch-pulse' : ''}}" wx:if="{{assistantText}}" data-turn="{{assistantTurnId}}">
+              <view class="caption-meta">
+                <view class="who-group">
+                  <view class="who-dot"></view>
+                  <text class="who">小詹 · AI 生成</text>
+                </view>
+                <view class="concept-entry {{showConceptGuide ? 'is-guide' : ''}}" wx:if="{{turnConcepts.length > 0}}" bindtap="openTurnConcepts" hover-class="concept-entry-press">
+                  <text class="concept-entry-star">✦</text>
+                  <text class="concept-entry-text">{{showConceptGuide ? '轻点亮词看详解' : (turnConcepts.length + ' 个概念')}}</text>
+                </view>
+              </view>
+              <view class="bubble assistant-bubble" wx:if="{{assistantClauses.length > 0}}">
+                <block wx:for="{{assistantClauses}}" wx:key="id">
+                  <view id="{{item.isCurrent ? 'captionActiveClause' : ''}}" class="caption-clause {{item.isCurrent ? 'is-current' : (item.isFuture ? 'is-future' : 'is-past')}}">
+                    <block wx:for="{{item.segments}}" wx:for-item="seg" wx:key="key">
+                      <text wx:if="{{seg.type === 'text'}}">{{seg.text}}</text>
+                      <text wx:else class="concept-token {{seg.isFirstSeen ? 'is-lit' : 'is-repeat'}} {{seg.isViewed ? 'is-viewed' : ''}} {{activeConceptId === seg.id ? 'is-active' : ''}}" style="{{seg.isFirstSeen ? ('animation-delay:' + seg.sparkDelayMs + 'ms;') : ''}}" data-id="{{seg.id}}" bindtap="onConceptTap">{{seg.text}}<text wx:if="{{seg.isFirstSeen && !seg.isViewed}}" class="concept-spark-dot">✦</text></text>
+                    </block>
+                    <text class="holo-decode-tail" wx:if="{{item.isCurrent && holoDecoding}}">{{decodeTail}}</text>
+                  </view>
+                </block>
+              </view>
+              <view class="bubble assistant-bubble" wx:else>
+                <text>{{assistantText}}</text>
+                <text class="holo-decode-tail" wx:if="{{holoDecoding}}">{{decodeTail}}</text>
+              </view>
+            </view>
+            <view class="caption-sentinel"></view>
+            </view>
+          </scroll-view>
         </view>
       </view>
     </view>
@@ -234,7 +292,7 @@
       <view class="concept-footer" wx:if="{{activeConcept}}">
         <view class="concept-source">
           <view class="concept-source-dot"></view>
-          <text>{{activeConcept.sourceLabel || 'AI 私塾标准术语库 · 已校对'}}</text>
+          <text>{{activeConcept.sourceLabel || '示例术语库 · 已校对'}}</text>
         </view>
         <text class="concept-copy" bindtap="copyActiveConcept">复制笔记</text>
       </view>

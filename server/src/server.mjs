@@ -14,10 +14,13 @@ import { VoiceCallSession } from './call-session.mjs';
 import { VoiceCallLiveSession } from './live-session.mjs';
 import { CallMetrics } from './metrics.mjs';
 import { createQcaBrain } from './qca.mjs';
+import { createChatBrain } from './chat-brain.mjs';
 import { createHubAuth } from './hub-auth.mjs';
 import { createMiniProgramAuth } from './miniprogram-auth.mjs';
 import { createIdentityContext } from './identity-context.mjs';
 import { createAiproContext } from './aipro-context.mjs';
+import { PersonalWikiStore } from './wiki-store.mjs';
+import { createVisualPlanner } from './visual-planner.mjs';
 
 const MAX_BODY_BYTES = 4096;
 const CONTENT_TYPES = {
@@ -100,11 +103,22 @@ export function createVoiceCallServer({
   if (!config) throw new Error('config_required');
   const runtimeErrors = validateRuntimeConfig(config);
   const configured = runtimeErrors.length === 0;
-  const qcaBrain = deps.qcaBrain || (configured ? createQcaBrain(config.qca, { logger }) : null);
+  let qcaBrain = deps.qcaBrain || null;
+  if (!qcaBrain && configured) {
+    if (config.qca?.enabled !== false) {
+      try { qcaBrain = createQcaBrain(config.qca, { logger }); } catch { qcaBrain = null; }
+    }
+    if (!qcaBrain) {
+      try { qcaBrain = createChatBrain(config, { logger }); } catch (error) { logger(JSON.stringify({ event: 'chat_brain_unavailable', code: error?.code || 'error' })); qcaBrain = null; }
+    }
+  }
   const hubAuth = deps.hubAuth || createHubAuth(config, { fetchImpl: deps.hubFetch });
   const miniAuth = deps.miniAuth || createMiniProgramAuth(config, { fetchImpl: deps.wxFetch, logger });
   const identityContext = deps.identityContext || createIdentityContext({ storePath: config.identityContextPath, logger, now });
+  const wikiStore = deps.wikiStore !== undefined ? deps.wikiStore : new PersonalWikiStore({ path: config.identityContextPath, config, logger, now });
+  const planVisual = deps.planVisual || createVisualPlanner({ config, logger, fetchImpl: deps.visualFetch });
   const metrics = deps.metrics !== undefined ? deps.metrics : new CallMetrics({ path: config.metricsPath, logger });
+  const resumeLimiter = new SlidingWindowLimiter({ limit: 120, windowMs: config.session.sessionWindowMs, now });
   const limiter = new SlidingWindowLimiter({
     limit: config.session.sessionsPerIpPerWindow,
     windowMs: config.session.sessionWindowMs,
@@ -116,6 +130,11 @@ export function createVoiceCallServer({
     now
   });
   const sessions = new Map();
+  const activeSessionCount = () => {
+    let count = 0;
+    for (const session of sessions.values()) if (session && !session.closed && !session.detached) count++;
+    return count;
+  };
   const usedNonces = new Map();
   let speechRequest = deps.speechRequest || null;
   let starting = false;
@@ -128,7 +147,7 @@ export function createVoiceCallServer({
       if (pathname === '/voice-call/health' && req.method === 'GET') {
         return jsonResponse(res, 200, {
           ok: configured, service: 'voice-call', version: SERVICE_VERSION,
-          time: now(), uptimeMs: now() - startedAt, activeCalls: sessions.size,
+          time: now(), uptimeMs: now() - startedAt, activeCalls: activeSessionCount(),
           configured, errors: configured ? [] : runtimeErrors
         });
       }
@@ -175,7 +194,7 @@ export function createVoiceCallServer({
         if (auth.profile?.id && !profileLimiter.acquire('profile:' + auth.profile.id)) {
           return jsonResponse(res, 429, { error: 'rate_limited' }, { 'retry-after': '120' });
         }
-        if (sessions.size >= config.session.maxConcurrentCalls) {
+        if (activeSessionCount() >= config.session.maxConcurrentCalls) {
           return jsonResponse(res, 503, { error: 'too_many_calls' }, { 'retry-after': '10' });
         }
         const sessionId = newSessionId();
@@ -199,6 +218,27 @@ export function createVoiceCallServer({
             inputSampleRate: 16000,
             outputSampleRate: 24000
           }
+        });
+      }
+      if (pathname === '/voice-call/resume' && req.method === 'POST') {
+        if (!configured) return jsonResponse(res, 503, { error: 'voice_call_not_configured' });
+        const body = await readJsonBody(req);
+        const sessionId = String(body?.sessionId || '');
+        const claims = verifySessionToken(body?.token, config.sessionSecret, { now: 0 });
+        if (!claims || claims.sid !== sessionId) return jsonResponse(res, 401, { error: 'session_resume_invalid' });
+        if (!resumeLimiter.acquire('resume:' + sessionId)) return jsonResponse(res, 429, { error: 'rate_limited' }, { 'retry-after': '10' });
+        const existing = sessions.get(sessionId);
+        if (!existing || existing.closed) return jsonResponse(res, 404, { error: 'session_not_found' });
+        const profile = { id: claims.pid || '', name: claims.pname || '', adminEligible: claims.padmin === true };
+        const { token } = issueSessionToken(config.sessionSecret, {
+          sessionId, ttlMs: config.session.tokenTtlMs, now: now(), profile
+        });
+        logger(JSON.stringify({ event: 'session_resume_issued', session: sessionId.slice(0, 12) }));
+        return jsonResponse(res, 200, {
+          sessionId, token,
+          wsPath: '/voice-call/ws?token=' + encodeURIComponent(token),
+          profile: { name: profile.name || '' },
+          limits: { maxCallMs: config.session.maxCallMs, maxTurns: config.session.maxTurns, inputSampleRate: 16000, outputSampleRate: 24000 }
         });
       }
       if (pathname === '/voice-call/bind-code' && req.method === 'POST') {
@@ -229,16 +269,64 @@ export function createVoiceCallServer({
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+
+  function bindSessionSocket(session, ws, sessionId) {
+    ws.on('message', (data, isBinary) => {
+      if (session.ws !== ws) return;
+      try {
+        if (isBinary) session.onAudio(data);
+        else session.onClientMessage(data);
+      } catch (error) {
+        logger(JSON.stringify({ event: 'message_error', session: sessionId.slice(0, 12), code: String(error?.code || error?.message || 'error').slice(0, 60) }));
+      }
+    });
+    const onDrop = (reason) => {
+      if (session.closed) return;
+      if (session.ws && session.ws !== ws) return;
+      if (sessions.get(sessionId) !== session) { try { session.close(reason); } catch {} return; }
+      session.detached = true;
+      session.detachedAt = now();
+      if (session.ws === ws) session.ws = null;
+      if (session.detachTimer) clearTimeout(session.detachTimer);
+      const graceMs = Math.max(20_000, Number(config.session?.detachGraceMs || 90_000));
+      session.detachTimer = setTimeout(() => {
+        if (sessions.get(sessionId) === session && session.detached && !session.closed) {
+          logger(JSON.stringify({ event: 'session_resume_timeout', session: sessionId.slice(0, 12), graceMs }));
+          try { session.close('socket_closed'); } catch {}
+          sessions.delete(sessionId);
+        }
+      }, graceMs);
+      session.detachTimer.unref?.();
+      logger(JSON.stringify({ event: 'session_detached', session: sessionId.slice(0, 12), reason, graceMs }));
+    };
+    ws.on('close', () => onDrop('socket_closed'));
+    ws.on('error', () => onDrop('socket_error'));
+  }
+
   wss.on('connection', async (ws, request, claims) => {
     const sessionId = claims.sid;
     const ip = request.voiceCallIp || 'unknown';
+    const existing = sessions.get(sessionId);
+    if (existing && !existing.closed) {
+      if (existing.detachTimer) { clearTimeout(existing.detachTimer); existing.detachTimer = null; }
+      const oldWs = existing.ws;
+      existing.detached = false;
+      existing.ws = ws;
+      ws.isAlive = true;
+      ws.on('pong', () => { ws.isAlive = true; });
+      bindSessionSocket(existing, ws, sessionId);
+      if (oldWs && oldWs !== ws) { try { oldWs.terminate(); } catch { try { oldWs.close(1000, 'replaced'); } catch {} } }
+      try { existing.onResumed?.(); } catch {}
+      logger(JSON.stringify({ event: 'session_resumed', session: sessionId.slice(0, 12) }));
+      return;
+    }
     let session;
     try {
       const profile = { id: claims.pid || '', name: claims.pname || '', adminEligible: claims.padmin === true };
       const aiproContext = deps.buildAiproContext
         ? await deps.buildAiproContext(profile)
         : createAiproContext(profile, config, identityContext);
-      const runtimeConfig = { ...config, qcaBrain: deps.qcaBrain || qcaBrain };
+      const runtimeConfig = { ...config, qcaBrain: deps.qcaBrain || qcaBrain, planVisual };
       const useLive = runtimeConfig.voiceEngine === 'live' && runtimeConfig.live?.enabled !== false && deps.forceCascade !== true;
       if (!useLive && !speechRequest) {
         starting = true;
@@ -254,37 +342,46 @@ export function createVoiceCallServer({
           streamTts: deps.streamTts,
           speechRequest,
           LiveWebSocket: deps.LiveWebSocket,
-          loadProfileContext: deps.loadProfileContext || ((profile) => identityContext.load(profile)),
+          loadProfileContext: async (profile) => {
+            const base = deps.loadProfileContext ? await deps.loadProfileContext(profile) : identityContext.load(profile);
+            const wiki = wikiStore?.buildContext(profile?.id) || '';
+            return [base, wiki].filter(Boolean).join('\n\n').slice(0, 4000);
+          },
           onClose: (_session, reason) => {
             sessions.delete(sessionId);
             logger(JSON.stringify({ event: 'session_closed', session: sessionId.slice(0, 12), reason, turns: _session.turnCount }));
+            try {
+              if (profile?.id && !['local-test', 'review-tester'].includes(profile.id) && wikiStore) {
+                const transcript = Array.isArray(_session.transcript) && _session.transcript.length ? _session.transcript : _session.history;
+                const conversationId = wikiStore.saveConversation({
+                  profileId: profile.id,
+                  sessionId,
+                  engine: useLive ? 'live' : 'cascade',
+                  startedAt: _session.sessionStartedAt || _session.startedAt || now(),
+                  endedAt: now(),
+                  transcript
+                });
+                if (conversationId) {
+                  wikiStore.distill({ profileId: profile.id, sessionId, conversationId, transcript }).catch(() => {});
+                }
+              }
+            } catch (error) {
+              logger(JSON.stringify({ event: 'wiki_persist_failed', session: sessionId.slice(0, 12), code: String(error?.code || error?.message || 'error').slice(0, 80) }));
+            }
           }
         }
       });
+      session.detached = false;
       sessions.set(sessionId, session);
+      bindSessionSocket(session, ws, sessionId);
       await session.start();
     } catch (error) {
       logger(JSON.stringify({ event: 'session_start_failed', session: sessionId.slice(0, 12), code: String(error?.code || error?.message || 'error').slice(0, 80) }));
       sessions.delete(sessionId);
+      try { session?.close?.('start_failed'); } catch {}
       try { ws.close(1011, 'start_failed'); } catch {}
       return;
     }
-    ws.on('message', (data, isBinary) => {
-      try {
-        if (isBinary) session.onAudio(data);
-        else session.onClientMessage(data);
-      } catch (error) {
-        logger(JSON.stringify({ event: 'message_error', session: sessionId.slice(0, 12), code: String(error?.code || 'error').slice(0, 60) }));
-      }
-    });
-    ws.on('close', () => {
-      try { session.close('socket_closed'); } catch {}
-      sessions.delete(sessionId);
-    });
-    ws.on('error', () => {
-      try { session.close('socket_error'); } catch {}
-      sessions.delete(sessionId);
-    });
   });
 
   const heartbeat = setInterval(() => {
@@ -309,12 +406,14 @@ export function createVoiceCallServer({
       return;
     }
     const claims = verifySessionToken(url.searchParams.get('token'), config.sessionSecret, { now: now() });
-    if (!claims || sessions.has(claims.sid) || (claims.n && usedNonces.has(claims.n))) {
+    const existingSession = claims ? sessions.get(claims.sid) : null;
+    const canResume = !!(existingSession && !existingSession.closed);
+    if (!claims || (existingSession && !canResume) || (claims.n && usedNonces.has(claims.n))) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
-    if (sessions.size >= config.session.maxConcurrentCalls) {
+    if (!canResume && activeSessionCount() >= config.session.maxConcurrentCalls) {
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -353,6 +452,7 @@ export function createVoiceCallServer({
       await new Promise(resolve => wss.close(() => resolve()));
       await new Promise(resolve => server.close(() => resolve()));
       metrics?.close?.();
+      wikiStore?.close?.();
       miniAuth?.close?.();
     }
   };

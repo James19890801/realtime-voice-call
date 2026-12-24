@@ -12,19 +12,19 @@ test('creates short-lived verified capability for linked profile', (t) => {
   const keyFile = join(dir, 'key');
   const key = 'k'.repeat(48);
   writeFileSync(keyFile, key + '\n');
-  const config = { aiproAuth: { enabled: true, keyFile, baseUrl: 'https://your-domain.example', superadminIds: ['owner_demo'], readerIds: ['reader_demo'] } };
-  const identityContext = { resolve: () => ({ wechatSenderId: 'owner_demo', principalRole: 'superadmin' }) };
+  const config = { aiproAuth: { enabled: true, keyFile, baseUrl: 'https://your-domain.example', superadminIds: ['owner-demo'] } };
+  const identityContext = { resolve: () => ({ wechatSenderId: 'owner-demo', principalRole: 'superadmin' }) };
   const ctx = createAiproContext({ id: 'p-1', name: '测试用户' }, config, identityContext, { now: () => 1000 });
   assert.ok(ctx);
-  assert.equal(ctx.principal.senderId, 'owner_demo');
+  assert.equal(ctx.principal.senderId, 'owner-demo');
   assert.equal(ctx.principal.role, 'superadmin');
   assert.equal(ctx.environmentVariables.AIPRO_BASE_URL, 'https://your-domain.example');
   assert.match(ctx.environmentVariables.AIPRO_CAPABILITY, /^aipro1\./);
   const [prefix, payload, signature] = ctx.environmentVariables.AIPRO_CAPABILITY.split('.');
   assert.equal(signature, createHmac('sha256', key).update(prefix + '.' + payload).digest('base64url'));
   const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
-  assert.equal(claims.sub, 'owner_demo');
-  assert.equal(claims.chat_id, 'wechat:user:owner_demo');
+  assert.equal(claims.sub, 'owner-demo');
+  assert.equal(claims.chat_id, 'wechat:user:owner-demo');
   assert.equal(claims.exp - claims.iat, 900);
 });
 

@@ -3,6 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { withConceptMetadata } from './glossary.mjs';
 import { sanitizeForSpeech } from './voice-profile.mjs';
+import { echoLikelihood } from './echo.mjs';
+import { isExplicitDrawRequest, isExplicitClearVisualRequest, isPureSmallTalk } from './visual-planner.mjs';
+import { sanitizePersonaForVoice, buildVoiceVisualRules, detectRedirectOrRefusal, VOICE_VISUAL_DIRECTIVE } from './voice-prompts.mjs';
 
 const WS_OPEN = 1;
 const BYTES_PER_MS_24K = 48;
@@ -33,7 +36,7 @@ function pcmRms16(buffer) {
 const LIVE_TOOLS = [{
   type: 'function',
   name: 'ask_aipro',
-  description: '查询 AI 学习中心的数据与业务信息，包括本人报名记录、学习档案、课程、笔记、社区/情报，或需要调用 AI 私塾 CLI、知识库与业务工具的复杂问题。只要用户在问真实数据、个人记录、课程内容或需要查资料，必须调用本工具，不要猜测。',
+  description: '后台同一位“小詹”Agent 的总入口，拥有完整人设、挂载技能、知识库和只读业务工具。凡是涉及流程管理、AI 产品、课程知识、专业方法、个人记录、业务数据、知识库/技能查询，或你无法百分百确认的问题，都必须调用本工具，把用户完整问题交给后台 Agent 回答；不要自行编造或简化专业答案。',
   parameters: {
     type: 'object',
     properties: {
@@ -72,6 +75,7 @@ export class VoiceCallLiveSession {
     this.greeted = false;
     this.turnCount = 0;
     this.history = [];
+    this.transcript = [];
     this.assistant = null;
     this.user = { text: '', timer: null };
     this.outputEndTimer = null;
@@ -88,19 +92,58 @@ export class VoiceCallLiveSession {
     this.gateEchoBaseline = 0;
     this.gateLoudFrames = 0;
     this.bargeFrames = [];
+    this.outputRmsWindow = [];
+    this.turnEchoPeakRms = 0;
+    this.sessionEchoPeakRms = 0;
+    this.sessionEchoGain = 0;
+    this.echoCalibratedLogged = false;
+    this.interruptedAt = 0;
+    this.interruptedText = '';
+    this.lastDiscardedVoicedAt = 0;
+    this.bargeUserSpoke = false;
     this.discardOutput = false;
     this.discardOutputUntil = 0;
     this.seenToolCalls = new Set();
     this.seenDelegations = new Set();
     this.greetingTurnId = null;
     this.greetingTimer = null;
+    this.greetingSendTimer = null;
+    this.greetingPcm = null;
+    this.greetingOffset = 0;
+    this.greetingStartedAt = 0;
+    this.toolQcaSessionId = '';
+    this.toolQcaLastEventId = '';
+    this.visualEpoch = 0;
+    this.lastActivityAt = this.now();
+    this.idleTimeoutMs = Number(this.config.session?.idleTimeoutMs || 180_000);
+    this.toolController = null;
+    this.pendingVisualPromise = null;
+    this.pendingVisualQuestion = '';
+    this.pendingVisualController = null;
+    this.pendingVisualLatest = null;
+    this.pendingVisualTurn = '';
+    this.pendingVisualPhase = '';
+    this.pendingVisualInFlight = false;
+    this.currentVisual = null;
+    this.lastVisualRefinedAt = 0;
   }
 
   async start() {
     if (this.started) return;
     this.started = true;
     this.prefetchProfileContext();
-    await this.connectUpstream();
+    try {
+      await this.connectUpstream();
+    } catch (error) {
+      this.logger(JSON.stringify({ event: 'live_upstream_retry', session: this.sessionId.slice(0, 12), code: String(error?.code || error?.message || 'error').slice(0, 60) }));
+      const oldUpstream = this.upstream;
+      this.upstream = null;
+      this.upstreamReady = false;
+      try { oldUpstream?.close(); } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (this.closed) return;
+      await this.connectUpstream();
+    }
     this.sendJson({
       type: 'ready', sessionId: this.sessionId,
       inputSampleRate: 16000, outputSampleRate: 24000, format: 'pcm16',
@@ -116,6 +159,14 @@ export class VoiceCallLiveSession {
     }, this.maxCallMs);
     durationTimer.unref?.();
     this.timers.push(durationTimer);
+    const idleTimer = setInterval(() => {
+      if (this.closed) return;
+      if (this.now() - this.lastActivityAt > this.idleTimeoutMs && !this.assistant && !this.toolPending && !this.greetingTurnId) {
+        this.finishWithMessage('idle_timeout', '好久没听到声音，我先挂断，需要再找我。');
+      }
+    }, 15_000);
+    idleTimer.unref?.();
+    this.timers.push(idleTimer);
   }
 
   prefetchProfileContext() {
@@ -137,17 +188,21 @@ export class VoiceCallLiveSession {
   }
 
   buildInstructions() {
-    const persona = String(this.config.persona || '').trim();
-    const rules = String(this.config.voiceRules || '').trim();
+    const persona = sanitizePersonaForVoice(this.config.persona || '').trim();
+    const rules = buildVoiceVisualRules(String(this.config.voiceRules || '').trim());
     const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(this.now()));
-    const identity = this.profile?.name
-      ? `本次通话已通过 AI 学习中心姓名+手机号验证，来电人本人是：${this.profile.name}。可以自然称呼对方，但不要主动念出手机号、验证方式或系统信息。`
-      : '本次通话来自公开语音入口，不继承微信主人身份。';
+    const verifiedName = String(this.profile?.name || '').trim()
+      || (/\[已验证本人\]\s*姓名：([^。\n]+)/.exec(this.profileContext || '')?.[1] || '').trim();
+    const identity = verifiedName
+      ? `本次通话已通过 学习中心姓名+手机号验证，来电人本人是：${verifiedName}。可以自然称呼对方；如果对方问“我是谁/你知道我是谁吗/当前登录的是谁”，直接说出这个姓名，不要说自己不知道或未绑定。不要主动念出手机号、验证方式或系统信息。`
+      : '本次通话尚未通过姓名+手机号验证，个人数据范围受限；公开知识、课程和专业问题照常直接回答。';
     const delivery = [
-      '你是全双工实时语音前台：像真人打电话一样自然口语，可以有短停顿、思考感、自然的“嗯/我想一下/我查一下”等过渡，偶尔口语化修正也可以，但不要播音腔、不要长篇大论；默认1到2句、尽量不超过60字，用户明确要求详细时才展开。',
-      '涉及 AI 学习中心真实数据、本人报名/学习记录/课程/笔记、测评统计、社区情报，或需要查业务系统/知识库时，必须先调用 ask_aipro 工具，把用户完整问题放入 question；可以先自然说“我查一下”，等工具结果回来再回答。没有工具结果绝不猜测数字或声称已查到。',
-      '不要执行写入、删除、发消息、创建任务或改配置操作；不要查询或披露他人隐私、手机号、聊天记录。工具失败或权限不足时如实说明，不让用户重复授权。',
-      '与微信用同一个“小詹”数字员工身份；保持人设、业务边界与知识准确。'
+      '你是全双工实时语音前台，只负责自然听、说、衔接、追问和工具协调；你与各渠道的“小詹”是同一个数字员工，后台是同一位拥有完整人设、技能和知识库的 Agent。',
+      '凡是涉及流程管理、AI 产品、课程知识、专业方法、个人记录、业务数据、知识库/技能查询，或任何需要准确回答、你不确定的问题，必须先调用 ask_aipro，把用户完整问题放入 question，交给后台小詹 Agent 回答；可以先自然说“我查一下”，拿到结果后用自然口语转述。不要自己另编专业答案，绝不猜测数字或声称已查到。寒暄、确认、追问和过渡语可以自己说。',
+      '像真人打电话一样自然口语，可以有短停顿、思考感和自然的“嗯/我想一下/我查一下”，但不要播音腔、不要长篇大论；默认1到2句、尽量不超过60字，用户明确要求详细或问题本身需要展开时才适当展开。',
+      VOICE_VISUAL_DIRECTIVE,
+      '用户要求画图、画流程、画架构、画导图时，必须调用 ask_aipro 获取结构化内容，前端会自动渲染图形；绝不能说画不了图、不能让用户去微信或联系其他人。',
+      '不要执行写入、删除、发消息、创建任务或改配置操作；不要查询或披露他人隐私、手机号、聊天记录。工具失败或权限不足时如实说明，不让用户重复授权。'
     ].join('\n');
     return [persona, rules, identity, this.profileContext, delivery, `当前北京时间：${date}。`].filter(Boolean).join('\n\n').slice(0, 30000);
   }
@@ -158,30 +213,63 @@ export class VoiceCallLiveSession {
     if (!apiKey) throw Object.assign(Error('live_api_key_missing'), { code: 'live_api_key_missing' });
     const WebSocketImpl = this.deps.LiveWebSocket || WebSocket;
     const ws = new WebSocketImpl(live.url || 'wss://maas.qianwenaiapi.com/api-ws/v1/live?model=qwen-audio-3.1-live', {
-      headers: { Authorization: 'Bearer ' + apiKey, 'user-agent': 'aipro-voice-call/live' },
+      headers: { Authorization: 'Bearer ' + apiKey, 'user-agent': 'voice-call/live' },
       handshakeTimeout: 8000
     });
     this.upstream = ws;
-    ws.on('message', (data) => this.onUpstreamMessage(data));
+    ws.on('message', (data) => { if (this.upstream === ws && this.upstreamReady) this.onUpstreamMessage(data); });
     ws.on('close', (code, reason) => {
-      if (this.closed) return;
+      if (this.closed || this.upstream !== ws) return;
       this.logger(JSON.stringify({ event: 'live_upstream_closed', session: this.sessionId.slice(0, 12), code, reason: String(reason || '').slice(0, 80) }));
       this.finishWithMessage('upstream_closed', '通话连接已断开，请重新开始。');
     });
     ws.on('error', (error) => {
-      if (this.closed) return;
+      if (this.closed || this.upstream !== ws) return;
       this.logger(JSON.stringify({ event: 'live_upstream_error', session: this.sessionId.slice(0, 12), code: String(error?.code || error?.message || 'error').slice(0, 60) }));
     });
     await new Promise((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => { if (!settled) { settled = true; reject(Object.assign(Error('live_connect_timeout'), { code: 'live_connect_timeout' })); } }, 10000);
+      const desiredVoice = live.voice || 'wulong';
+      let voiceFixSent = false;
+      const onHandshake = (data) => {
+        const ev = parseJson(String(data));
+        if (!ev) return;
+        if (ev.type === 'session.updated') {
+          const actualVoice = ev.session?.voice || '';
+          if (actualVoice && actualVoice !== desiredVoice && !voiceFixSent) {
+            voiceFixSent = true;
+            this.logger(JSON.stringify({ event: 'live_voice_mismatch_retry', session: this.sessionId.slice(0, 12), actualVoice, desiredVoice }));
+            ws.send(JSON.stringify({
+              type: 'session.update', event_id: 'evt_voice_' + shortId('e'),
+              session: { voice: desiredVoice }
+            }));
+            return;
+          }
+          this.upstreamReady = true;
+          this.logger(JSON.stringify({ event: 'live_session_ready', session: this.sessionId.slice(0, 12), model: ev.session?.model || live.frontModel, voice: actualVoice || desiredVoice }));
+          done();
+        } else if (ev.type === 'error' && !this.upstreamReady) {
+          done(Object.assign(Error(ev.error?.message || 'live_session_error'), { code: ev.error?.code || 'live_session_error' }));
+        }
+      };
+      const onHandshakeError = (error) => done(error);
+      const onHandshakeClose = (code) => { if (!this.upstreamReady) done(Object.assign(Error('live_closed_' + code), { code: 'live_closed' })); };
       const done = (error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        try { ws.off('message', onHandshake); } catch {}
+        try { ws.off('error', onHandshakeError); } catch {}
+        try { ws.off('close', onHandshakeClose); } catch {}
         error ? reject(error) : resolve();
       };
-      ws.once('open', () => {
+      ws.once('open', async () => {
+        await Promise.race([
+          this.profileContextPromise || Promise.resolve(''),
+          new Promise((resolve) => { const t = setTimeout(resolve, 500); t.unref?.(); })
+        ]).catch(() => '');
+        if (settled || ws.readyState !== WS_OPEN) return;
         ws.send(JSON.stringify({
           type: 'session.update', event_id: 'evt_init_' + shortId('e'),
           session: {
@@ -197,19 +285,9 @@ export class VoiceCallLiveSession {
           }
         }));
       });
-      ws.on('message', (data) => {
-        const ev = parseJson(String(data));
-        if (!ev) return;
-        if (ev.type === 'session.updated') {
-          this.upstreamReady = true;
-          this.logger(JSON.stringify({ event: 'live_session_ready', session: this.sessionId.slice(0, 12), model: ev.session?.model || live.frontModel, voice: live.voice || 'wulong' }));
-          done();
-        } else if (ev.type === 'error' && !this.upstreamReady) {
-          done(Object.assign(Error(ev.error?.message || 'live_session_error'), { code: ev.error?.code || 'live_session_error' }));
-        }
-      });
-      ws.once('error', (error) => done(error));
-      ws.once('close', (code) => { if (!this.upstreamReady) done(Object.assign(Error('live_closed_' + code), { code: 'live_closed' })); });
+      ws.on('message', onHandshake);
+      ws.on('error', onHandshakeError);
+      ws.on('close', onHandshakeClose);
     });
   }
 
@@ -248,53 +326,207 @@ export class VoiceCallLiveSession {
 
   isInputGated() {
     const now = this.now();
+    if (this.greetingTurnId) return true;
     if (this.playbackGuardUntil && now < this.playbackGuardUntil) return true;
     return !!(this.assistant && (this.assistant.audioStarted || this.assistant.text));
   }
 
+  recordOutputRms(rms, at = this.now()) {
+    const sample = Math.max(0, Number(rms) || 0);
+    this.outputRmsWindow.push({ at, rms: sample });
+    const cutoff = this.now() - 2500;
+    while (this.outputRmsWindow.length > 96 || (this.outputRmsWindow.length && this.outputRmsWindow[0].at < cutoff)) {
+      this.outputRmsWindow.shift();
+    }
+  }
+
+  recentOutputPeakRms(now = this.now()) {
+    const minAt = now - 1400;
+    const maxAt = now - 220;
+    let peak = 0;
+    for (const item of this.outputRmsWindow) {
+      if (item.at >= minAt && item.at <= maxAt && item.rms > peak) peak = item.rms;
+    }
+    return peak;
+  }
+
+  observeEchoCalibration(rms, now) {
+    const sample = Math.min(Math.max(0, Number(rms) || 0), 0.95);
+    if (sample <= 0) return;
+    if (sample > this.turnEchoPeakRms) this.turnEchoPeakRms = sample;
+    const outPeak = this.recentOutputPeakRms(now);
+    const ambientFloor = this.noiseFloorRms || 0;
+    if (outPeak >= 0.025 && sample >= 0.025 && sample >= ambientFloor * 1.4) {
+      if (sample > this.sessionEchoPeakRms) this.sessionEchoPeakRms = sample;
+      const ratio = Math.min(4.0, sample / outPeak);
+      if (ratio > this.sessionEchoGain) {
+        this.sessionEchoGain = this.sessionEchoGain
+          ? Math.max(this.sessionEchoGain, this.sessionEchoGain * 0.5 + ratio * 0.5)
+          : ratio;
+      }
+      if (!this.echoCalibratedLogged && (this.sessionEchoPeakRms >= 0.08 || this.sessionEchoGain >= 0.6)) {
+        this.echoCalibratedLogged = true;
+        this.logger(JSON.stringify({
+          event: 'live_echo_profile', session: this.sessionId.slice(0, 12),
+          echoPeak: Number(this.sessionEchoPeakRms.toFixed(3)),
+          echoGain: Number(this.sessionEchoGain.toFixed(2)),
+          speakerphone: true
+        }));
+      }
+    }
+  }
+
   updateGateBaseline(rms) {
-    if (rms > (this.gateEchoBaseline || 0)) this.gateEchoBaseline = rms;
+    const sample = Math.min(Math.max(0, Number(rms) || 0), 0.95);
+    if (sample > (this.gateEchoBaseline || 0)) this.gateEchoBaseline = sample;
+    if (sample > (this.turnEchoPeakRms || 0)) this.turnEchoPeakRms = sample;
   }
 
   handleGatedAudio(chunk, rms, now) {
-    const speaking = !!(this.assistant && this.assistant.audioStarted);
-    if (!speaking) return;
-    if (now - (this.gateStartedAt || now) < 500) {
-      this.updateGateBaseline(rms);
+    if (this.greetingTurnId) {
+      this.observeEchoCalibration(rms, now);
+      const sinceStart = now - (this.greetingStartedAt || now);
+      if (sinceStart < 520) return;
+      const outPeak = this.recentOutputPeakRms(now);
+      const measuredEcho = Math.max(this.turnEchoPeakRms || 0, this.sessionEchoPeakRms || 0);
+      const speakerphone = measuredEcho >= 0.08 || (this.sessionEchoGain || 0) >= 0.6;
+      const ambient = (this.noiseFloorRms || 0) * Number(this.config.session?.bargeNoiseMultiplier ?? 2.2);
+      const absMin = Number(this.config.session?.bargeLoudRms ?? 0.16);
+      const threshold = speakerphone ? Math.max(0.5, measuredEcho * 2.4, ambient) : Math.max(absMin * 1.15, measuredEcho * 2.2, ambient);
+      const required = speakerphone ? 6 : 5;
+      if (rms >= threshold) {
+        this.gateLoudFrames++;
+        this.bargeFrames.push(chunk);
+        if (this.bargeFrames.length > 8) this.bargeFrames.shift();
+        if (this.gateLoudFrames >= required) {
+          this.triggerGreetingBarge(now, { rms, threshold, measuredEcho, outPeak, speakerphone });
+        }
+        return;
+      }
+      this.gateLoudFrames = 0;
+      this.bargeFrames = [];
       return;
     }
-    const baseline = this.gateEchoBaseline || 0;
+    const speaking = !!(this.assistant && this.assistant.audioStarted);
+    const lastOut = this.assistant ? (this.assistant.lastOutputAt || this.assistant.firstAudioAt || 0) : 0;
+    const activelySpeaking = speaking && !this.toolPending;
+    if (!activelySpeaking) {
+      const guardActive = !this.toolPending && this.playbackGuardUntil && now < this.playbackGuardUntil;
+      if (!guardActive) {
+        if (!this.inputGateReleasedLogged) {
+          this.inputGateReleasedLogged = true;
+          this.logger(JSON.stringify({ event: 'live_input_gate_released', session: this.sessionId.slice(0, 12), hadAssistant: !!this.assistant, toolPending: this.toolPending, staleMs: lastOut ? now - lastOut : null }));
+        }
+        const sample = Math.min(rms, 0.35);
+        this.micPeakWindow.push({ at: now, rms });
+        while (this.micPeakWindow.length && now - this.micPeakWindow[0].at > 1600) this.micPeakWindow.shift();
+        if (rms > 0) this.noiseFloorRms = this.noiseFloorRms ? Math.min(0.12, this.noiseFloorRms * 0.998 + sample * 0.002) : sample;
+        if (this.upstreamReady) this.sendUpstream({ type: 'session.input_audio.append', audio: chunk.toString('base64') });
+        return;
+      }
+      this.observeEchoCalibration(rms, now);
+      return;
+    }
+    this.inputGateReleasedLogged = false;
+    const calibrationMs = Number(this.config.session?.bargeCalibrationMs ?? 1400);
+    const sinceStart = now - (this.gateStartedAt || now);
+    if (sinceStart < calibrationMs) {
+      this.updateGateBaseline(rms);
+      this.observeEchoCalibration(rms, now);
+      return;
+    }
+    const outPeak = this.recentOutputPeakRms(now);
+    const measuredEcho = Math.max(this.turnEchoPeakRms || 0, this.gateEchoBaseline || 0, this.sessionEchoPeakRms || 0);
+    const speakerphone = measuredEcho >= 0.08 || (this.sessionEchoGain || 0) >= 0.6;
+    const predictedEcho = outPeak >= 0.015 ? outPeak * Math.max(1.0, this.sessionEchoGain || 0) : 0;
+    const echoCeiling = Math.max(measuredEcho, predictedEcho);
     const absMin = Number(this.config.session?.bargeLoudRms ?? 0.16);
-    const threshold = Math.max(absMin, baseline * 2);
+    const ambientThreshold = (this.noiseFloorRms || 0) * Number(this.config.session?.bargeNoiseMultiplier ?? 2.2);
+    const threshold = speakerphone && outPeak >= 0.015
+      ? Math.max(0.55, echoCeiling * 2.4, ambientThreshold)
+      : Math.max(absMin, echoCeiling * 2.2, ambientThreshold);
+    const requiredFrames = speakerphone && outPeak >= 0.015 ? 6 : 4;
     if (rms >= threshold) {
       this.gateLoudFrames++;
       this.bargeFrames.push(chunk);
       if (this.bargeFrames.length > 8) this.bargeFrames.shift();
-      if (this.gateLoudFrames >= 3) this.triggerLoudBarge(now);
+      if (this.gateLoudFrames >= requiredFrames) {
+        this.triggerLoudBarge(now, { rms, threshold, echoCeiling, outPeak, sinceStart, speakerphone });
+      }
       return;
     }
     this.gateLoudFrames = 0;
     this.bargeFrames = [];
     this.updateGateBaseline(rms);
+    this.observeEchoCalibration(rms, now);
   }
 
-  triggerLoudBarge(now) {
+  triggerGreetingBarge(now, diag = {}) {
+    const greetingTurnId = this.greetingTurnId;
+    if (!greetingTurnId) return;
+    const buffered = this.bargeFrames;
+    this.bargeFrames = [];
+    this.gateLoudFrames = 0;
+    this.greetingTurnId = null;
+    if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+    if (this.greetingSendTimer) { clearTimeout(this.greetingSendTimer); this.greetingSendTimer = null; }
+    this.greetingPcm = null;
+    this.greetingOffset = 0;
+    this.playbackGuardUntil = 0;
+    this.gateStartedAt = 0;
+    this.gateEchoBaseline = 0;
+    this.turnEchoPeakRms = 0;
+    this.sendJson({ type: 'audio_clear', reason: 'greeting_barge' });
+    this.sendJson({ type: 'interrupted', turnId: greetingTurnId, reason: 'greeting_barge' });
+    this.setState('listening', '好，你说。');
+    this.logger(JSON.stringify({
+      event: 'live_greeting_barge', session: this.sessionId.slice(0, 12), frames: buffered.length,
+      rms: diag.rms != null ? Number(diag.rms.toFixed(3)) : undefined,
+      threshold: diag.threshold != null ? Number(diag.threshold.toFixed(3)) : undefined,
+      speakerphone: diag.speakerphone === true
+    }));
+    if (this.upstreamReady && !diag.speakerphone) {
+      for (const frame of buffered) {
+        this.sendUpstream({ type: 'session.input_audio.append', audio: frame.toString('base64') });
+      }
+    }
+  }
+
+  triggerLoudBarge(now, diag = {}) {
+    this.cancelPendingVisual();
+    try { this.toolController?.abort(); } catch {}
+    this.toolController = null;
     const assistant = this.assistant;
     if (!assistant) return;
     const buffered = this.bargeFrames;
     this.bargeFrames = [];
     this.gateLoudFrames = 0;
     this.gateEchoBaseline = 0;
+    this.turnEchoPeakRms = 0;
     this.gateStartedAt = 0;
+    this.interruptedAt = now;
+    this.interruptedText = String(assistant.text || '');
+    this.lastDiscardedVoicedAt = now;
+    this.bargeUserSpoke = false;
     this.discardOutput = true;
-    this.discardOutputUntil = now + 4000;
-    this.playbackGuardUntil = now + 260;
+    this.discardOutputUntil = now + 12000;
+    this.playbackGuardUntil = now + 60;
     this.resetAssistantForBarge();
     this.sendJson({ type: 'audio_clear', reason: 'barge_in' });
     this.sendJson({ type: 'interrupted', turnId: assistant.turnId || null, reason: 'barge_in' });
     this.setState('listening', '好，你说。');
-    this.logger(JSON.stringify({ event: 'live_barge_loud', session: this.sessionId.slice(0, 12), frames: buffered.length }));
-    if (this.upstreamReady) {
+    this.logger(JSON.stringify({
+      event: 'live_barge_loud', session: this.sessionId.slice(0, 12), frames: buffered.length,
+      rms: diag.rms != null ? Number(diag.rms.toFixed(3)) : undefined,
+      threshold: diag.threshold != null ? Number(diag.threshold.toFixed(3)) : undefined,
+      echoCeiling: diag.echoCeiling != null ? Number(diag.echoCeiling.toFixed(3)) : undefined,
+      outPeak: diag.outPeak != null ? Number(diag.outPeak.toFixed(3)) : undefined,
+      sinceStartMs: diag.sinceStart != null ? Math.round(diag.sinceStart) : undefined,
+      speakerphone: diag.speakerphone === true
+    }));
+    // Only forward buffered frames upstream when speakerphone echo is not active,
+    // so speaker playback never gets re-injected as phantom user speech.
+    if (this.upstreamReady && !diag.speakerphone) {
       for (const frame of buffered) {
         this.sendUpstream({ type: 'session.input_audio.append', audio: frame.toString('base64') });
       }
@@ -303,26 +535,56 @@ export class VoiceCallLiveSession {
 
   onAudio(buffer) {
     if (this.closed) return;
+    this.lastActivityAt = this.now();
     const chunk = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
     if (!chunk.length || chunk.length > 64 * 1024) return;
     const rms = pcmRms16(chunk);
     const now = this.now();
+    if (this.isInputGated()) {
+      this.handleGatedAudio(chunk, rms, now);
+      return;
+    }
     if (rms > 0) {
       this.micPeakWindow.push({ at: now, rms });
       while (this.micPeakWindow.length && now - this.micPeakWindow[0].at > 1600) this.micPeakWindow.shift();
       this.noiseFloorRms = this.noiseFloorRms ? Math.min(0.12, this.noiseFloorRms * 0.998 + rms * 0.002) : rms;
-    }
-    if (this.isInputGated()) {
-      this.handleGatedAudio(chunk, rms, now);
-      return;
     }
     if (this.upstreamReady) {
       this.sendUpstream({ type: 'session.input_audio.append', audio: chunk.toString('base64') });
     }
   }
 
+  onResumed() {
+    const now = this.now();
+    const hadActiveOutput = !!(this.assistant || this.greetingTurnId || this.toolPending);
+    if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+    if (this.greetingSendTimer) { clearTimeout(this.greetingSendTimer); this.greetingSendTimer = null; }
+    this.greetingPcm = null;
+    this.greetingOffset = 0;
+    this.greetingTurnId = null;
+    this.cancelPendingVisual();
+    this.cancelOutputEnd();
+    this.resetAssistantForBarge();
+    this.playbackGuardUntil = 0;
+    this.gateStartedAt = 0;
+    this.gateEchoBaseline = 0;
+    this.turnEchoPeakRms = 0;
+    this.gateLoudFrames = 0;
+    this.bargeFrames = [];
+    this.interruptedAt = 0;
+    this.interruptedText = '';
+    this.lastDiscardedVoicedAt = 0;
+    this.bargeUserSpoke = false;
+    this.discardOutput = hadActiveOutput;
+    this.discardOutputUntil = hadActiveOutput ? now + 1200 : 0;
+    this.sendJson({ type: 'audio_clear', reason: 'resumed' });
+    this.sendJson({ type: 'resumed', sessionId: this.sessionId });
+    this.setState('listening', '连接已恢复，继续说。');
+  }
+
   onClientMessage(raw) {
     if (this.closed) return;
+    this.lastActivityAt = this.now();
     const message = parseJson(Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw));
     if (!message || typeof message !== 'object') return;
     const type = message.type;
@@ -335,15 +597,26 @@ export class VoiceCallLiveSession {
     }
     if (type === 'interrupt') {
       const now = this.now();
+      this.cancelPendingVisual();
+      try { this.toolController?.abort(); } catch {}
+      this.toolController = null;
       const turnId = this.assistant?.turnId || null;
+      this.interruptedText = String(this.assistant?.text || '');
       this.resetAssistantForBarge();
+      const hadGreeting = !!this.greetingTurnId;
       if (this.greetingTurnId) {
         this.greetingTurnId = null;
         if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+        if (this.greetingSendTimer) { clearTimeout(this.greetingSendTimer); this.greetingSendTimer = null; }
+        this.greetingPcm = null;
+        this.greetingOffset = 0;
       }
-      this.discardOutput = true;
-      this.discardOutputUntil = now + 4000;
-      this.playbackGuardUntil = now + 180;
+      this.interruptedAt = now;
+      this.lastDiscardedVoicedAt = now;
+      this.bargeUserSpoke = false;
+      this.discardOutput = !!turnId && !hadGreeting;
+      this.discardOutputUntil = this.discardOutput ? now + 12000 : 0;
+      this.playbackGuardUntil = 0;
       this.sendJson({ type: 'audio_clear', reason: 'client_interrupt' });
       this.sendJson({ type: 'interrupted', turnId, reason: 'client_interrupt' });
       this.setState('listening', '好，你说。');
@@ -351,13 +624,18 @@ export class VoiceCallLiveSession {
     }
     if (type === 'playback_ended') {
       const now = this.now();
-      this.playbackGuardUntil = Math.min(this.playbackGuardUntil || Infinity, now + 220);
+      const tailGuardMs = Math.min(180, Number(this.config.session?.playbackTailGuardMs ?? 80));
+      this.playbackGuardUntil = Math.min(this.playbackGuardUntil || Infinity, now + tailGuardMs);
       this.gateEchoBaseline = 0;
+      this.turnEchoPeakRms = 0;
       this.gateLoudFrames = 0;
       this.bargeFrames = [];
       if (this.greetingTurnId) {
         this.greetingTurnId = null;
         if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+        if (this.greetingSendTimer) { clearTimeout(this.greetingSendTimer); this.greetingSendTimer = null; }
+        this.greetingPcm = null;
+        this.greetingOffset = 0;
         this.setState('listening', '我在听，继续说。');
       }
       return;
@@ -377,22 +655,43 @@ export class VoiceCallLiveSession {
     const text = String(this.config.live?.greetingText || '嗯，在的在的，你说，我听着呢。');
     const durationMs = Math.ceil(pcm.length / BYTES_PER_MS_24K);
     this.greetingTurnId = turnId;
-    this.playbackGuardUntil = now + durationMs + 600;
+    this.greetingStartedAt = now;
+    this.greetingPcm = pcm;
+    this.greetingOffset = 0;
+    this.gateLoudFrames = 0;
+    this.bargeFrames = [];
+    this.playbackGuardUntil = now + durationMs + 1400;
     this.sendJson(withConceptMetadata({ type: 'assistant_text', turnId, text, final: true, lang: 'zh' }));
     this.sendJson({ type: 'audio_start', turnId, sampleRate: 24000 });
     this.setState('speaking');
-    for (let offset = 0; offset < pcm.length; offset += 7680) {
-      this.sendBinary(pcm.subarray(offset, Math.min(offset + 7680, pcm.length)));
-    }
-    this.sendJson({ type: 'audio_end', turnId });
+    const tick = () => {
+      if (this.closed || this.greetingTurnId !== turnId || !this.greetingPcm) return;
+      const offset = this.greetingOffset;
+      if (offset >= this.greetingPcm.length) {
+        this.greetingSendTimer = null;
+        this.sendJson({ type: 'audio_end', turnId });
+        return;
+      }
+      const slice = this.greetingPcm.subarray(offset, Math.min(offset + 3840, this.greetingPcm.length));
+      this.greetingOffset += slice.length;
+      const sentAt = this.now();
+      this.recordOutputRms(pcmRms16(slice), sentAt);
+      this.sendBinary(slice);
+      this.greetingSendTimer = setTimeout(tick, 80);
+      this.greetingSendTimer.unref?.();
+    };
+    tick();
     if (this.greetingTimer) clearTimeout(this.greetingTimer);
     this.greetingTimer = setTimeout(() => {
       this.greetingTimer = null;
       if (this.closed || this.greetingTurnId !== turnId) return;
       this.greetingTurnId = null;
+      this.greetingPcm = null;
+      this.greetingOffset = 0;
+      if (this.greetingSendTimer) { clearTimeout(this.greetingSendTimer); this.greetingSendTimer = null; }
       this.setState('listening', '我在听，继续说。');
-      this.playbackGuardUntil = Math.min(this.playbackGuardUntil || Infinity, this.now() + 220);
-    }, durationMs + 250);
+      this.playbackGuardUntil = this.now() + 80;
+    }, durationMs + 900);
     this.greetingTimer.unref?.();
     this.logger(JSON.stringify({ event: 'live_static_greeting', session: this.sessionId.slice(0, 12), ms: durationMs }));
     return true;
@@ -450,13 +749,25 @@ export class VoiceCallLiveSession {
 
   onUserDelta(delta) {
     if (!delta) return;
-    if (this.now() < this.suppressUserUntil) return;
-    this.discardOutput = false;
-    this.discardOutputUntil = 0;
+    const now = this.now();
+    this.lastActivityAt = now;
+    if (now < this.suppressUserUntil) return;
     this.user.text += delta;
     if (this.user.text.length > 1500) this.user.text = this.user.text.slice(-1500);
+    if (this.discardOutput && !this.bargeUserSpoke) {
+      const candidate = sanitizeForSpeech(this.user.text);
+      if (candidate.length >= 2 && now >= (this.interruptedAt || 0) + 450
+          && (!this.interruptedText || echoLikelihood(candidate, this.interruptedText) < 0.5)) {
+        this.bargeUserSpoke = true;
+      }
+    }
     if (this.user.timer) clearTimeout(this.user.timer);
     this.sendJson({ type: 'user_transcript_partial', text: this.user.text.slice(0, 400) });
+    const explicitDraw = isExplicitDrawRequest(this.user.text);
+    if (!this.pendingVisualInFlight && !this.assistant && this.user.text.length >= 14 && now - (this.lastDraftVisualAt || 0) > 3500) {
+      this.lastDraftVisualAt = now;
+      this.startPendingVisual(this.user.text, '', '', { explicitDraw });
+    }
     this.user.timer = setTimeout(() => this.finalizeUser(), 650);
     this.user.timer.unref?.();
   }
@@ -466,53 +777,118 @@ export class VoiceCallLiveSession {
     const text = sanitizeForSpeech(this.user.text);
     this.user.text = '';
     if (!text) return;
+    const now = this.now();
+    if (this.discardOutput && text.length >= 2 && now >= (this.interruptedAt || 0) + 450
+        && (!this.interruptedText || echoLikelihood(text, this.interruptedText) < 0.5)) {
+      this.discardOutput = false;
+      this.discardOutputUntil = 0;
+      this.bargeUserSpoke = false;
+    }
     this.turnCount++;
     this.history.push({ role: 'user', content: text });
     if (this.history.length > 40) this.history.shift();
+    this.transcript.push({ role: 'user', content: text });
+    if (this.transcript.length > 200) this.transcript.shift();
     this.sendJson({ type: 'user_transcript', text, final: true });
+    this.logger(JSON.stringify({ event: 'live_user_final', session: this.sessionId.slice(0, 12), chars: text.length, turn: this.turnCount }));
+    if (isExplicitClearVisualRequest(text)) {
+      this.currentVisual = null;
+      this.sendVisualPayload(shortId('vis'), { kind: 'none', explicit: true, clear: true, source: 'model' });
+      return;
+    }
+    const explicitDraw = isExplicitDrawRequest(text);
+    if (!this.assistant && (explicitDraw || (text.length >= 8 && !isPureSmallTalk(text)))) {
+      const stalePartialDraft = this.pendingVisualPhase === 'draft' && text.length >= (this.pendingVisualQuestion?.length || 0) + 4;
+      const upgradedExplicit = explicitDraw && !isExplicitDrawRequest(this.pendingVisualQuestion);
+      if ((!this.pendingVisualInFlight && this.pendingVisualQuestion !== text) || stalePartialDraft || upgradedExplicit) {
+        this.lastDraftVisualAt = now;
+        this.startPendingVisual(text, '', '', { explicitDraw });
+      }
+    }
   }
 
   onAssistantDelta(delta) {
     if (!delta) return;
+    if (this.greetingTurnId) return;
     if (this.discardOutput) {
       if (this.now() <= this.discardOutputUntil) return;
       this.discardOutput = false;
+      this.discardOutputUntil = 0;
     }
     this.finalizeUser();
     if (!this.assistant) this.assistant = {
       turnId: shortId('turn'), text: '', audioStarted: false, startedAt: this.now(),
-      lastOutputAt: this.now(), firstAudioAt: null, audioBytes: 0
+      lastOutputAt: this.now(), firstAudioAt: null, audioBytes: 0, midVisualTriggered: false
     };
     this.assistant.text += delta;
     this.assistant.lastOutputAt = this.now();
+    if (!this.frontRefusalLogged) {
+      const refusal = detectRedirectOrRefusal(this.assistant.text);
+      if (refusal) {
+        this.frontRefusalLogged = true;
+        this.logger(JSON.stringify({ event: 'live_front_refusal_detected', session: this.sessionId.slice(0, 12), token: refusal }));
+      }
+    }
+    this.flushPendingVisualIfReady();
+    // Always-on streaming visual: as soon as assistant speaks >= 30 chars on a direct turn,
+    // immediately kick off diagram planning so the user sees the diagram live while listening.
+    const canStreamVisual = !this.pendingVisualInFlight
+      && this.pendingVisualPhase !== 'parallel'
+      && this.pendingVisualTurn !== this.assistant.turnId;
+    if (!this.assistant.midVisualTriggered && canStreamVisual && this.assistant.text.length >= 30) {
+      this.assistant.midVisualTriggered = true;
+      const lastUser = [...this.history].reverse().find(item => item.role === 'user');
+      const q = lastUser?.content || '';
+      this.startPendingVisual(q, '', this.assistant.text, { explicitDraw: isExplicitDrawRequest(q) });
+    }
     const now = this.now();
     if (now - this.lastPartialSentAt >= 80) {
       this.lastPartialSentAt = now;
       this.sendJson({ type: 'assistant_text', turnId: this.assistant.turnId, text: this.assistant.text.slice(0, 1200), final: false, lang: 'zh' });
     }
-    this.scheduleOutputEnd(600);
+    this.scheduleOutputEnd(this.assistant.audioStarted ? 1050 : 850);
   }
 
   onOutputAudio(delta) {
     if (!delta) return;
-    if (this.discardOutput) {
-      if (this.now() <= this.discardOutputUntil) return;
-      this.discardOutput = false;
-    }
+    if (this.greetingTurnId) return;
     let pcm;
     try { pcm = Buffer.from(delta, 'base64'); } catch { return; }
     if (!pcm.length) return;
     const now = this.now();
-    const voiced = pcmRms16(pcm) >= OUTPUT_VOICE_RMS;
+    const chunkRms = pcmRms16(pcm);
+    const voiced = chunkRms >= OUTPUT_VOICE_RMS;
+    if (this.discardOutput) {
+      if (voiced) {
+        this.lastDiscardedVoicedAt = now;
+        if (now <= this.discardOutputUntil) return;
+      } else {
+        const minHoldDone = this.bargeUserSpoke || now >= (this.interruptedAt || 0) + 1500;
+        const quietGap = this.bargeUserSpoke ? 250 : 1000;
+        if (minHoldDone && now - (this.lastDiscardedVoicedAt || 0) >= quietGap) {
+          this.discardOutput = false;
+          this.discardOutputUntil = 0;
+          this.bargeUserSpoke = false;
+        }
+        return;
+      }
+      this.discardOutput = false;
+      this.discardOutputUntil = 0;
+    }
     if (!this.assistant?.audioStarted) {
       if (!voiced) return;
       this.finalizeUser();
-      this.assistant = {
-        turnId: shortId('turn'), text: this.assistant?.text || '', audioStarted: true, startedAt: this.assistant?.startedAt || now,
-        lastOutputAt: now, firstAudioAt: now, audioBytes: 0
+      if (!this.assistant) this.assistant = {
+        turnId: shortId('turn'), text: '', audioStarted: false, startedAt: now,
+        lastOutputAt: now, firstAudioAt: null, audioBytes: 0
       };
+      this.assistant.audioStarted = true;
+      this.assistant.firstAudioAt = now;
+      this.assistant.lastOutputAt = now;
+      if (!Number.isFinite(this.assistant.audioBytes)) this.assistant.audioBytes = 0;
       this.gateStartedAt = now;
       this.gateEchoBaseline = 0;
+      this.turnEchoPeakRms = 0;
       this.gateLoudFrames = 0;
       this.bargeFrames = [];
       this.sendJson({ type: 'audio_start', turnId: this.assistant.turnId, sampleRate: 24000 });
@@ -522,12 +898,14 @@ export class VoiceCallLiveSession {
         ms: this.assistant.firstAudioAt - this.assistant.startedAt
       }));
     }
+    this.flushPendingVisualIfReady();
     // Forward every chunk after audio_start to preserve timing and avoid splicing words.
+    this.recordOutputRms(chunkRms, now);
     this.assistant.audioBytes += pcm.length;
     this.sendBinary(pcm);
     if (voiced) {
       this.assistant.lastOutputAt = now;
-      this.scheduleOutputEnd(800);
+      this.scheduleOutputEnd(1050);
     }
   }
 
@@ -535,6 +913,7 @@ export class VoiceCallLiveSession {
     this.gateLoudFrames = 0;
     this.bargeFrames = [];
     this.gateEchoBaseline = 0;
+    this.turnEchoPeakRms = 0;
     this.gateStartedAt = 0;
     if (this.outputEndTimer) { clearTimeout(this.outputEndTimer); this.outputEndTimer = null; }
     this.assistant = null;
@@ -569,14 +948,19 @@ export class VoiceCallLiveSession {
     if (text) {
       this.history.push({ role: 'assistant', content: text });
       if (this.history.length > 40) this.history.shift();
+      this.transcript.push({ role: 'assistant', content: text });
+      if (this.transcript.length > 200) this.transcript.shift();
       this.sendJson(withConceptMetadata({
         type: 'assistant_text', turnId: assistant.turnId, text, final: true, lang: 'zh'
       }));
+      this.requestVisual(assistant.turnId, text).catch(() => {});
     }
     if (assistant.audioStarted) {
       const now = this.now();
-      this.playbackGuardUntil = now + Math.max(900, Number(this.config.session?.echoGuardMs ?? 700));
+      const estimatedEnd = (assistant.firstAudioAt || assistant.startedAt || now) + (assistant.audioBytes || 0) / BYTES_PER_MS_24K + 350;
+      this.playbackGuardUntil = Math.max(now, estimatedEnd) + Math.max(900, Number(this.config.session?.echoGuardMs ?? 700));
       this.gateEchoBaseline = 0;
+      this.turnEchoPeakRms = 0;
       this.gateLoudFrames = 0;
       this.bargeFrames = [];
       this.sendJson({ type: 'audio_end', turnId: assistant.turnId });
@@ -595,6 +979,7 @@ export class VoiceCallLiveSession {
   async handleFunctionEvent(inner) {
     const item = inner?.item;
     if (!item || item.type !== 'function_call') return;
+    if (this.discardOutput && !this.bargeUserSpoke && this.now() <= this.discardOutputUntil) return;
     const name = String(item.name || '');
     const callId = String(item.call_id || '');
     if (!callId || this.seenToolCalls.has(callId)) return;
@@ -612,13 +997,25 @@ export class VoiceCallLiveSession {
     } else {
       output = '这个工具当前不可用。';
     }
+    if (this.closed) return;
+    if (!output) {
+      this.toolPending = Math.max(0, this.toolPending - 1);
+      if (this.toolPending === 0 && this.assistant) this.scheduleOutputEnd(1200);
+      return;
+    }
     this.logger(JSON.stringify({ event: 'live_tool_result', session: this.sessionId.slice(0, 12), ms: this.now() - started, chars: output.length }));
+    const q = String(args.question || '');
+    const lastUser = [...this.history].reverse().find(item => item.role === 'user');
+    this.startPendingVisual(q || lastUser?.content || '', output, '', { explicitDraw: isExplicitDrawRequest(q) || isExplicitDrawRequest(lastUser?.content || '') });
     this.sendUpstream({
       type: 'session.item.create', event_id: shortId('evt_tool'),
       item: { type: 'function_call_output', call_id: callId, output: String(output).slice(0, 4000) }
     });
     this.toolPending = Math.max(0, this.toolPending - 1);
-    if (this.toolPending === 0 && !this.assistant) this.setState('thinking', '马上告诉你。');
+    if (this.toolPending === 0) {
+      if (this.assistant) this.scheduleOutputEnd(4500);
+      else this.setState('thinking', '马上告诉你。');
+    }
   }
 
   async handleDelegation(ev) {
@@ -626,6 +1023,7 @@ export class VoiceCallLiveSession {
     const eventKey = ev?.event_id || '';
     const summary = String(ev?.summary || ev?.context?.summary || '').slice(0, 1000);
     if (!delegationId || !summary) return;
+    if (this.discardOutput && !this.bargeUserSpoke && this.now() <= this.discardOutputUntil) return;
     if (eventKey && this.seenDelegations.has(eventKey)) return;
     if (eventKey) {
       this.seenDelegations.add(eventKey);
@@ -637,54 +1035,238 @@ export class VoiceCallLiveSession {
     const started = this.now();
     this.logger(JSON.stringify({ event: 'live_delegation', session: this.sessionId.slice(0, 12), chars: summary.length }));
     const output = await this.answerWithAipro(summary);
+    if (this.closed) return;
+    if (!output) {
+      this.toolPending = Math.max(0, this.toolPending - 1);
+      if (this.toolPending === 0 && this.assistant) this.scheduleOutputEnd(1200);
+      return;
+    }
     this.logger(JSON.stringify({ event: 'live_delegation_result', session: this.sessionId.slice(0, 12), ms: this.now() - started, chars: output.length }));
+    this.startPendingVisual(summary, output, '', { explicitDraw: isExplicitDrawRequest(summary) });
     this.sendUpstream({
       type: 'session.commentary.append', event_id: shortId('evt_comment'), delegation_id: delegationId,
       content: String(output).slice(0, 4000)
     });
     this.toolPending = Math.max(0, this.toolPending - 1);
+    if (this.toolPending === 0 && this.assistant) this.scheduleOutputEnd(4500);
   }
 
   async answerWithAipro(question) {
     if (!question?.trim()) return '请再说一下要查询什么。';
-    if (!this.aiproContext?.environmentVariables?.AIPRO_CAPABILITY) {
-      return '当前账号尚未绑定可查询的微信学习身份，暂时查不了个人学习中心数据；可以继续聊公开知识，绑定本人微信后就能查询本人记录。';
-    }
     if (!this.config.qcaBrain?.answer) return '查询服务暂时不可用，请稍后再试。';
     await Promise.race([
       this.profileContextPromise || Promise.resolve(''),
       new Promise((resolve) => { const t = setTimeout(resolve, 500); t.unref?.(); })
     ]);
+    const hasCapability = !!this.aiproContext?.environmentVariables?.AIPRO_CAPABILITY;
+    const verifiedName = String(this.profile?.name || '').trim()
+      || (/\[已验证本人\]\s*姓名：([^。\n]+)/.exec(this.profileContext || '')?.[1] || '').trim();
     const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(this.now()));
     const message = [
-      '[语音前台工具查询] 来电人已通过 AI 学习中心姓名+手机号验证，服务端已按真实微信绑定关系签发短时只读凭证。',
-      this.profile?.name ? `来电人本人：${this.profile.name}。` : '',
-      '请直接使用可用工具查询并给出简洁准确的中文结果；优先使用 aipro CLI 只读命令（先 aipro doctor --json 核验；本人报名 aipro enrollments mine --json；本人档案 aipro member identity --json；课程/笔记/社区/管理员只读统计按实际权限执行）。命令单独执行，不拼接 shell、管道或重定向。',
+      '[语音前台工具请求] 请以同一个“小詹”数字员工身份回答来电人的问题，使用完整人设、挂载技能、知识库和业务规则，不要降级成普通语音助手。',
+      '重要：来电人已经在本语音通话里找到你本人，请直接在本通话中回答；绝对不要引导对方去微信、其他渠道或重新找人。',
+      VOICE_VISUAL_DIRECTIVE,
+      '禁止输出这些话或其改写：画不了图、无法画图、不能画图、生成不了图、去微信看、在微信里找小詹、联系本人、打开微信。用户要图时，用口语给出清晰结构即可，本通话前端会自动出图。',
+      verifiedName ? `来电人已通过 学习中心姓名+手机号验证，本人是：${verifiedName}。可以自然称呼对方。` : '本次来电人尚未通过姓名+手机号验证。',
+      '知识/课程/流程管理/AI 产品/专业方法问题：直接基于你的人设、技能和已挂载知识库回答；需要时读取允许的技能文档，不要为了普通知识问题强行运行 shell。',
+      hasCapability
+        ? '涉及本人报名/学习档案/课程/笔记，或管理员只读统计等真实数据：优先使用 /data/bin/aipro 只读命令（先 /data/bin/aipro doctor --json；本人报名 /data/bin/aipro enrollments mine --json；本人档案 /data/bin/aipro member identity --json；课程/笔记按支持命令只读查询）。命令单独执行，不拼接 shell、管道或重定向。'
+        : '当前没有可用的个人只读查询凭证：直接回答公开知识/课程/人设内容；涉及个人数据时如实说明这项暂时查不了，请留在本通话继续问能回答的部分，不要引导去微信，不编造。',
       '不得查询他人隐私、不得写入/删除/修改/发送/创建任务/改配置；工具失败或权限不足如实说明，不编造数字。',
+      '请直接给出口语化结果，控制在120字以内、最多3句话，像打电话一样自然，不要Markdown、列表、链接或表情；只有用户明确要求详细时才展开。',
       `当前北京时间：${date}。`,
-      `查询问题：${question}`
+      `用户问题：${question}`
     ].filter(Boolean).join('\n');
+    try { this.toolController?.abort(); } catch {}
+    const controller = new AbortController();
+    this.toolController = controller;
+    const run = async (useSession, extra = '') => this.config.qcaBrain.answer({
+      message: extra ? `${message}\n${extra}` : message,
+      signal: controller.signal,
+      context: {
+        persona: sanitizePersonaForVoice(this.config.persona || ''),
+        rules: buildVoiceVisualRules(this.config.voiceRules || ''),
+        profile: this.profileContext || '',
+        thread: this.history.slice(-12).map((item) => (item.role === 'user' ? '用户：' : '小詹：') + item.content).join('\n')
+      },
+      policyDigest: this.config.policyDigest,
+      simple: false,
+      keepSession: true,
+      ...(useSession && this.toolQcaSessionId ? { sessionId: this.toolQcaSessionId, lastEventId: this.toolQcaLastEventId } : {}),
+      ...(hasCapability ? { environmentVariables: this.aiproContext.environmentVariables } : {}),
+      ...(this.aiproContext?.principal ? { toolParameterContext: this.aiproContext.principal } : {})
+    });
     try {
-      const result = await this.config.qcaBrain.answer({
-        message,
-        context: {
-          persona: this.config.persona || '',
-          rules: this.config.voiceRules || '',
-          profile: this.profileContext || '',
-          thread: this.history.slice(-12).map((item) => (item.role === 'user' ? '用户：' : '小詹：') + item.content).join('\n')
-        },
-        policyDigest: this.config.policyDigest,
-        simple: false,
-        keepSession: false,
-        environmentVariables: this.aiproContext.environmentVariables,
-        toolParameterContext: this.aiproContext.principal
-      });
-      const text = String(result?.text || '').trim();
-      return text || '没有查到明确结果。';
+      let result;
+      try {
+        result = await run(true);
+      } catch (error) {
+        if (error?.code === 'qoder_session_recreate_needed' && this.toolQcaSessionId) {
+          this.toolQcaSessionId = '';
+          this.toolQcaLastEventId = '';
+          result = await run(false);
+        } else {
+          throw error;
+        }
+      }
+      if (result?.sessionId) this.toolQcaSessionId = result.sessionId;
+      if (result?.lastEventId) this.toolQcaLastEventId = result.lastEventId;
+      if (this.closed || controller.signal.aborted) return '';
+      let text = String(result?.text || '').trim() || '没有查到明确结果。';
+      const bad = detectRedirectOrRefusal(text);
+      if (bad) {
+        this.logger(JSON.stringify({ event: 'live_answer_guarded', session: this.sessionId.slice(0, 12), token: bad }));
+        const retry = await run(true, '上一次回答出现了禁止的推脱或换渠道表达，这是错误回答。请立刻重写：留在本通电话直接回答，系统会自动出图；不要出现微信、小詹微信、联系本人、画不了图、无法画图等字样。').catch(() => null);
+        if (retry?.sessionId) this.toolQcaSessionId = retry.sessionId;
+        if (retry?.lastEventId) this.toolQcaLastEventId = retry.lastEventId;
+        const retryText = String(retry?.text || '').trim();
+        if (retryText && !detectRedirectOrRefusal(retryText)) text = retryText;
+        else text = '我直接在这儿给你讲清楚，屏幕上的全息面板会同步把结构画出来。';
+      }
+      return text;
     } catch (error) {
       this.logger(JSON.stringify({ event: 'live_tool_query_failed', session: this.sessionId.slice(0, 12), code: String(error?.code || error?.message || 'error').slice(0, 60) }));
       return '查询没有完成，目前无法确认结果。';
     }
+  }
+
+  buildVisualThread() {
+    return this.history.slice(-6).map((item) => (item.role === 'user' ? '用户：' : '小詹：') + item.content).join('\n');
+  }
+
+  cancelPendingVisual() {
+    this.visualEpoch++;
+    try { this.pendingVisualController?.abort(); } catch {}
+    this.pendingVisualController = null;
+    this.pendingVisualLatest = null;
+    this.pendingVisualTurn = '';
+    this.pendingVisualPhase = '';
+    this.pendingVisualInFlight = false;
+    this.pendingVisualPromise = null;
+    this.pendingVisualQuestion = '';
+  }
+
+  sendVisualPayload(turnId, visual) {
+    if (this.closed || !visual) return;
+    if (visual.kind === 'none' && !visual.clear && this.currentVisual) {
+      // Never wipe an already-displayed diagram on non-explicit small-talk/continuation turns.
+      return;
+    }
+    if (visual.kind === 'none' && visual.clear) {
+      this.currentVisual = null;
+    } else if (visual.kind && visual.kind !== 'none') {
+      this.currentVisual = {
+        template: visual.template || '',
+        kind: visual.kind,
+        kindLabel: visual.kindLabel || '',
+        title: visual.title || '',
+        items: Array.isArray(visual.slots?.items) ? visual.slots.items.slice(0, 9) : []
+      };
+    }
+    this.pendingVisualTurn = turnId || '';
+    this.sendJson({ type: 'visual_payload', turnId, visual });
+    this.logger(JSON.stringify({ event: 'visual_payload_sent', session: this.sessionId.slice(0, 12), turn: String(turnId || '').slice(0, 12), kind: visual.kind, template: visual.template || undefined }));
+  }
+
+  flushPendingVisualIfReady() {
+    if (this.closed || !this.pendingVisualLatest) return;
+    const targetTurn = this.assistant?.turnId || shortId('vis');
+    if (this.pendingVisualTurn && this.assistant?.turnId && this.pendingVisualTurn === this.assistant.turnId) return;
+    const visual = this.pendingVisualLatest;
+    this.pendingVisualLatest = null;
+    this.sendVisualPayload(targetTurn, visual);
+  }
+
+  startPendingVisual(question, knowledge, answer = '', { explicitDraw = false } = {}) {
+    if (typeof this.config.planVisual !== 'function' || this.closed) return;
+    const q = String(question || '').trim();
+    const k = String(knowledge || '').trim();
+    const a = String(answer || '').trim();
+    const isDraw = explicitDraw || isExplicitDrawRequest(q);
+    if (!isDraw && !k && !a && q.length < 8) return;
+    this.cancelPendingVisual();
+    const epoch = ++this.visualEpoch;
+    const controller = new AbortController();
+    this.pendingVisualController = controller;
+    this.pendingVisualQuestion = q;
+    this.pendingVisualLatest = null;
+    this.pendingVisualTurn = '';
+    const phase = k ? 'parallel' : (a ? 'stream' : 'draft');
+    this.pendingVisualPhase = phase;
+    this.pendingVisualInFlight = true;
+    const thread = this.buildVisualThread();
+    const currentVisual = this.currentVisual;
+    this.pendingVisualPromise = Promise.resolve()
+      .then(() => this.config.planVisual({
+        question: q, knowledge: k, answer: a, thread, currentVisual,
+        phase, explicitDraw: isDraw, signal: controller.signal
+      }))
+      .then((visual) => {
+        if (epoch !== this.visualEpoch || controller.signal.aborted || this.closed) return null;
+        if (!visual || (visual.kind === 'none' && !visual.clear)) return null;
+        this.pendingVisualLatest = visual;
+        // Flush immediately so diagrams render live during thinking or speaking!
+        this.flushPendingVisualIfReady();
+        return visual;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (this.pendingVisualController === controller) this.pendingVisualController = null;
+        if (epoch === this.visualEpoch) this.pendingVisualInFlight = false;
+      });
+  }
+
+  async requestVisual(turnId, text) {
+    if (typeof this.config.planVisual !== 'function' || this.closed || !text) return;
+    const epoch = this.visualEpoch;
+    try {
+      let visual = null;
+      const pending = this.pendingVisualPromise;
+      const pendingQuestion = this.pendingVisualQuestion;
+      const pendingPhase = this.pendingVisualPhase;
+      const pendingController = this.pendingVisualController;
+      this.pendingVisualPromise = null;
+      this.pendingVisualQuestion = '';
+      this.pendingVisualPhase = '';
+      if (pending) visual = await pending;
+      if (this.pendingVisualController === pendingController) this.pendingVisualController = null;
+      if (epoch !== this.visualEpoch) return;
+      const lastUser = [...this.history].reverse().find(item => item.role === 'user');
+      const q = lastUser?.content || pendingQuestion || '';
+      const isDraw = isExplicitDrawRequest(q);
+      // Refine with final answer whenever we didn't get a diagram yet OR the earlier visual was only a pre-answer draft and the final answer has rich substance.
+      const shouldRefine = (!visual && !this.pendingVisualLatest)
+        || (pendingPhase === 'draft' && text.length >= 35)
+        || (pendingPhase === 'stream' && text.length >= 90);
+      if (shouldRefine) {
+        const controller = new AbortController();
+        this.pendingVisualController = controller;
+        const refined = await this.config.planVisual({
+          question: q, answer: text, thread: this.buildVisualThread(),
+          currentVisual: this.currentVisual, turnId, phase: 'final',
+          explicitDraw: isDraw, signal: controller.signal
+        });
+        if (this.pendingVisualController === controller) this.pendingVisualController = null;
+        if (refined && (refined.kind !== 'none' || refined.clear || !this.currentVisual)) {
+          visual = refined;
+        }
+      } else if (!visual) {
+        visual = this.pendingVisualLatest;
+      }
+      if (epoch !== this.visualEpoch || this.closed) return;
+      if (!shouldRefine && this.pendingVisualTurn === turnId && visual) {
+        this.pendingVisualLatest = null;
+        this.pendingVisualTurn = '';
+        return;
+      }
+      this.pendingVisualLatest = null;
+      this.pendingVisualTurn = '';
+      if (visual && (visual.kind !== 'none' || visual.clear || !this.currentVisual)) {
+        this.sendVisualPayload(turnId, visual);
+      } else {
+        this.logger(JSON.stringify({ event: 'visual_payload_skipped', session: this.sessionId.slice(0, 12), turn: String(turnId || '').slice(0, 12) }));
+      }
+    } catch {}
   }
 
   finishWithMessage(reason, text) {
@@ -700,6 +1282,9 @@ export class VoiceCallLiveSession {
     this.timers = [];
     if (this.user.timer) clearTimeout(this.user.timer);
     if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+    if (this.greetingSendTimer) { clearTimeout(this.greetingSendTimer); this.greetingSendTimer = null; }
+    this.greetingPcm = null;
+    this.greetingOffset = 0;
     this.cancelOutputEnd();
     try {
       if (this.upstream && this.upstream.readyState === WS_OPEN) {
@@ -709,6 +1294,14 @@ export class VoiceCallLiveSession {
     try { this.upstream?.close(); } catch {}
     this.upstream = null;
     try { this.ws?.close?.(1000, reason); } catch {}
+    this.cancelPendingVisual();
+    try { this.toolController?.abort(); } catch {}
+    this.toolController = null;
+    if (this.toolQcaSessionId) {
+      try { this.config.qcaBrain?.closeSession?.(this.toolQcaSessionId, { cancel: true }); } catch {}
+      this.toolQcaSessionId = '';
+      this.toolQcaLastEventId = '';
+    }
     this.deps.onClose?.(this, reason);
   }
 }

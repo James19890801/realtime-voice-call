@@ -431,7 +431,7 @@ export function extractConcepts(text, { maxConcepts = 4 } = {}) {
       definition: concept.definition,
       analogy: concept.analogy,
       sourceType: 'curated_course',
-      sourceLabel: 'AI 私塾标准术语库 · 已校对'
+      sourceLabel: '示例术语库 · 已校对'
     };
   });
   return { segments, concepts };

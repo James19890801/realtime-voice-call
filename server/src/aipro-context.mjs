@@ -5,7 +5,7 @@ export function createAiproContext(profile, config, identityContext, { now = () 
   if (!config?.aiproAuth?.enabled) return null;
   const meta = identityContext?.resolve ? identityContext.resolve(profile) : null;
   const senderId = String(meta?.wechatSenderId || '').trim();
-  if (!/^[A-Za-z0-9_.@-]{1,128}$/.test(senderId) || senderId === 'xianrenerye' || senderId.endsWith('@chatroom')) return null;
+  if (!/^[A-Za-z0-9_.@-]{1,128}$/.test(senderId) || senderId.endsWith('@chatroom')) return null;
   let signingKey = '';
   try {
     signingKey = readFileSync(config.aiproAuth.keyFile, 'utf8').trim();
@@ -20,10 +20,10 @@ export function createAiproContext(profile, config, identityContext, { now = () 
   const issuedAt = now();
   const messageId = 'voice:' + randomUUID();
   const claims = {
-    iss: 'aipro-wechat-relay',
+    iss: 'voice-call',
     aud: audience,
     sub: senderId,
-    recipient: 'xianrenerye',
+    recipient: 'owner_demo',
     channel: 'wechat',
     chat_id: 'wechat:user:' + senderId,
     role,

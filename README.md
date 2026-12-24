@@ -1,6 +1,8 @@
-# 实时语音通话 · 微信小程序 + H5 + Node 服务
+# 实时语音通话 · 微信小程序 + H5 + Node 服务（Jarvis 视觉分享版）
 
 一个可直接落地的商业级实时语音对话参考实现：手机外放、普通话/粤语/多语言、随时打断、长会话上下文、身份继承与只读业务工具查询。
+
+> 分享版说明：本包基于最新 Jarvis 视觉 H5（release `e5827048`）整理，已移除生产密钥、账号标识、个人人设与内部部署路径，并补充了可选的通用 Chat 兜底，方便拿到包的人只配置百炼 API Key 就能先在本地跑通 H5 实时语音与全息图解。H5 视觉参考了 `aceFelix/jarvis-desktop`（Apache-2.0）的 CRT/Y2K/方舟反应炉视觉语言，但只借鉴视觉，不包含工作台功能。
 
 本项目包含完整的服务端、H5 页面、微信小程序工程、单元测试、部署模板与踩坑记录。**仓库不包含任何生产密钥、账号、Cookie、手机号或个人记忆数据**，所有外部服务通过环境变量与本地配置接入。
 
@@ -56,10 +58,13 @@
 - **视觉交互**：
   - 小程序暗色声学界面、动态猫头像、无框滚动字幕、当前回答高亮。
   - 关键概念自动识别并“点亮”，点击打开半屏概念卡。
+- **咨询级全息图解**：218 套预制模板 + 流式 Canvas 动画；H5 宽幅 Jarvis 风格无限画板，小程序 HUD 面板。
+- **跨部门泳道图绘制规则**：左侧角色泳道、按阶段横向铺开、正向连线右出左进、连线自动避障不穿活动框/角色框、返工/驳回走全图上/下方通道（虚线+标签）、开始/结束节点与无孤立节点约束；支持 5 角色 / 4 阶段 / 8 活动 / 14 连线。
+- **高管决策悬浮摘要**：不占画板宽度的顶部悬浮胶囊，收到图谱后从顶部全息落下并自动收起，可展开/收起/复制；内容只来自本轮回答与已授权资料（建议 / 有原文数字依据的指标 / 风险与前提 / 下一步），没依据的字段自动隐藏，不编造数字。
 - **可观测与安全**：
   - 指标库只记录耗时/字数/语言/哈希，不存储音频和原文。
   - 严格 CSP、权限策略、限流、回环访问码约束。
-- **68 项单元测试**覆盖会话、身份、权限、回声、TTS、Live 代理与工具调用。
+- **98 项单元测试**覆盖会话、身份、权限、回声、TTS、Live 代理与工具调用。
 
 ---
 
@@ -365,11 +370,16 @@
   - 点击打开半屏详情卡，支持多概念 Tab、定义、比方、来源与复制笔记。
 - 状态机：登录 / 未开通 / 通话三态；拨号音、计时、音量能量、打断按钮与静音状态联动。
 
-### H5
+### H5（学习中心 / 桌面宽幅）
 
 - 静态资源由同一 Node 服务在 `/voice-call/` 下提供，带 CSP 与麦克风 Permissions-Policy。
-- Web Audio 顺序调度 PCM，页面顶部包含状态胶囊与拨号按钮。
-- 同样支持字幕、概念点亮、静音、挂断与打断。
+- 横屏左右分栏：左侧实时通话终端（方舟反应炉 Canvas、状态、逐句解码字幕、概念词条/详解浮层、静音/打断/挂断），右侧全屏无限画板（拖拽平移、滚轮/双指缩放、双击/按钮复位、适应屏幕、新图流式展开）。
+- 视觉语言：深蓝黑青蓝网格 + dither + 极淡 CRT 扫描线/暗角、电光蓝/青绿/琥珀、硬边切角面板、等宽状态与工具条、鎏金主标；竖屏自动回退上下布局，概念详解变为底部抽屉。
+- 画板与小程序共用同一套 218 个模板引擎（`server/src/h5/holo-engine.js`，由 `scripts/build-h5-holo-engine.mjs` 从 `miniprogram/utils/` 打包生成），包含 172 个通用模板 + 46 个咨询语义框架（TPS 丰田精益屋、战略屋、波特五力、价值链、BCG/GE、VSM、泳道、APQC/华为流程架构、用户旅程等）。
+- 泳道图按“角色在左、时间阶段横向铺开、左进右出、不穿实体”的规则布局；正向箭头从活动右边缘进入目标左边缘，正交路由自动绕开所有活动框与角色框；返工/驳回固定走全图上方或下方通道，红色虚线并显示标签（是/否/驳回/补材料等）；活动与角色名只写短标签，说明放在 detail。
+- 高管决策摘要以顶部悬浮胶囊呈现，不挤占画板宽度、不改相机大小：新图到达时从顶部全息落下展开约 6 秒后自动收回，悬停暂停，操作画板自动收起；可点击展开/收起、复制摘要。指标只保留原文出现过的数字，风险/下一步缺失时自动隐藏对应区块。
+- 对话能力与小程序对齐：`assistant_text` 概念词点亮/逐句解码/尾码、概念详解与复制笔记、用户实时转写光标、打断保图、显式 `none` 清图、断线 12 次渐进重连、404/401 自动新建会话免问候续接、429 退避、4s ping/10s 超时心跳。
+- 支持 `prefers-reduced-motion`、切后台/收起左栏时暂停反应炉动画；AI 生成标识常驻。
 
 ---
 
@@ -417,7 +427,12 @@
 │   │   ├── asr.mjs               # 流式 ASR
 │   │   ├── tts.mjs               # 流式 TTS 与音色包装
 │   │   ├── voice-profile.mjs     # 音色/语种/指令映射
-│   │   ├── qca.mjs               # Agent 会话适配器
+│   │   ├── qca.mjs               # Agent 会话适配器（外部 QCA 运行时）
+│   │   ├── chat-brain.mjs        # 可选通用 Chat 兜底（只需 DashScope Key）
+│   │   ├── visual-planner.mjs    # 全息图谱规划（JSON v3 / 语义框架）
+│   │   ├── visual-templates.mjs  # 218 套模板目录
+│   │   ├── voice-prompts.mjs     # 语音人设清洗与画图指令
+│   │   ├── wiki-store.mjs        # 个人 Wiki 记忆（可选）
 │   │   ├── voice-route.mjs       # 简单/复杂模型路由
 │   │   ├── echo.mjs              # 回声相似度与显式打断识别
 │   │   ├── language.mjs          # 语言检测与切换
@@ -429,8 +444,8 @@
 │   │   ├── session-token.mjs     # 通话会话令牌
 │   │   ├── rate-limit.mjs        # 滑动窗口限流
 │   │   ├── metrics.mjs           # 指标 SQLite
-│   │   └── h5/                   # 网页端静态资源与脚本
-│   ├── test/                     # 68 项单元测试
+│   │   └── h5/                   # Jarvis 视觉 H5 + 无限画板 + 打包引擎 holo-engine.js
+│   ├── test/                     # 98 项单元测试
 │   └── tools/integration.mjs     # 真实链路集成回归脚本
 ├── miniprogram/
 │   ├── app.js / app.json / app.wxss
@@ -438,13 +453,19 @@
 │   ├── project.config.json       # 替换为你的 AppID
 │   ├── assets/
 │   └── pages/call/               # 通话页与状态机
+├── shared/
+│   └── visual-templates.json     # 模板目录（服务端/小程序/H5 共用）
 ├── deploy/
 │   ├── voice-call.service        # systemd 单元示例
 │   ├── voice-call.locations      # nginx location 示例
 │   └── 00-voice-call-connection-upgrade.conf
 └── scripts/
     ├── pack.sh                   # 生成带 SHA256 的发布包
+    ├── build-h5-holo-engine.mjs  # 从小程序模板引擎打包 H5 holo-engine.js
+    ├── generate-visual-catalog.mjs # 重新生成 218 套模板目录
+    ├── make-greeting-audio.mjs   # 生成开场白 PCM（可选）
     ├── make-test-audio.mjs       # 生成测试音频
+    ├── upload-miniprogram.cjs    # miniprogram-ci 上传脚本（密钥在仓库外）
     └── build-identity-context.py # 从业务库构建脱敏上下文示例
 ```
 
@@ -456,49 +477,59 @@
 
 - Node.js >= 22.14
 - npm
-- 可选：Python 3.10+（构建身份上下文示例）
-- 可选：`ffmpeg`（生成/转换测试音频）
+- 一个阿里云百炼 `DASHSCOPE_API_KEY`
+- 可选：Python 3.10+（构建身份上下文示例）、`ffmpeg`（音频处理）
 
 ### 运行单元测试
 
 ```bash
-git clone <this-repo>
-cd realtime-voice-call   # 克隆后进入实际目录
 cd server
 npm install
 npm test
 ```
 
-预期：68 项测试全部通过。测试不访问外部网络，使用本地假 WebSocket/假模型。
+预期：98 项测试全部通过。测试不访问外部网络，使用本地假 WebSocket/假模型。
 
-### 本地启动服务
+### 本地跑通 H5（只需百炼 Key）
 
-1. 复制配置示例：
-
-```bash
-cp ../.env.example ../.env
-cp ../config.example.json ../config.json
-```
-
-2. 填入 `DASHSCOPE_API_KEY`、`VOICE_CALL_SESSION_SECRET` 等环境变量；如需接入外部 Agent 运行时，配置 `qcaRuntimePath` 等模块路径。
-3. 启动：
+分享版默认 `config.example.json` 使用 `voiceEngine: "live"`、`auth.required: false`、`qca.enabled: false`：
+- `auth.required: false` 时，通过本机回环访问码进入 H5（仅 `127.0.0.1` 有效，公网不可绕过登录）。
+- `qca.enabled: false` 时，自动使用 `server/src/chat-brain.mjs` 的通用 Qwen Chat 兜底（保留人设/规则/上下文/图谱规划），无需内部 QCA 运行时；如需完整 Agent/技能/知识库能力，请配置 `qca.enabled: true` 与 `agentId/environmentId/pat` 及 `qcaRuntimePath` 等外部模块。
 
 ```bash
+cp .env.example .env
+cp config.example.json config.json
+
+export DASHSCOPE_API_KEY=sk-your-key
+export VOICE_CALL_SESSION_SECRET=$(openssl rand -hex 32)
+export VOICE_CALL_ACCESS_CODE=123456
+
+# 可选：生成固定开场白（24k PCM16 单声道），不生成也能通话
+# node scripts/make-greeting-audio.mjs ./greeting-audio.pcm
+# 把 config.json 的 live.greetingAudioPath 指向 ./greeting-audio.pcm
+
+cd server
 VOICE_CALL_CONFIG=../config.json node src/server.mjs
 ```
 
-4. 健康检查：
+打开：`http://127.0.0.1:18780/voice-call/?code=123456`（`code` 为 `VOICE_CALL_ACCESS_CODE`）。
+
+健康检查：
 
 ```bash
 curl http://127.0.0.1:18780/voice-call/health
 ```
 
-5. 网页入口：`http://127.0.0.1:18780/voice-call/`。
-6. 小程序：修改 `miniprogram/config.js`、`miniprogram/project.config.json` 后使用微信开发者工具导入 `miniprogram/`。
+正常应返回 `{"ok":true,"configured":true,...}`；如缺少 Key/密钥会返回具体 `errors`。
 
-> 说明：`qca.mjs` 默认通过可配置的外部模块接入 Agent 运行时；不配置时单元测试使用 mock。外部 Agent/CLI 不在本仓库内，请替换为你自己的模型或 Agent 服务。
+### 小程序
 
----
+1. 修改 `miniprogram/config.js` 的 `apiBase` / `enrollUrl` 为你的 HTTPS 域名。
+2. 修改 `miniprogram/project.config.json` 的 `appid` 为你的小程序 AppID。
+3. 用微信开发者工具导入 `miniprogram/`。
+4. 小程序登录目前对接示例的姓名+手机号 `/voice-call/verify` 与学习权限 `/api/learning/access`；上线前请替换成你自己的登录/鉴权实现（或补充访问码模式），不要把审核体验账号、AppSecret、上传私钥提交到仓库。
+
+> 说明：本包提供 218 套模板、H5/服务端完整实现与示例鉴权；内置 QCA/学习中心是你的业务集成点，分享版提供通用 Chat 兜底用于本地跑通，完整生产 Agent 能力需接入你自己的模型/工具服务。
 
 ## 配置说明
 
@@ -532,12 +563,18 @@ curl http://127.0.0.1:18780/voice-call/health
 | `session.echoGuardMs` | 700 | 回声尾音保护基线 |
 | `session.maxConcurrentCalls` | 4 | 最大并发通话 |
 | `session.maxCallMs` | 900000 | 单次最长通话 |
+| `session.detachGraceMs` | 90000 | 断线后保留会话时间 |
+| `visual.enabled` | true | 是否启用全息图谱规划 |
+| `visual.model` | qwen-flash | 图谱规划模型 |
+| `visual.timeoutMs` | 16000 | 图谱规划超时；超时会退回简化图或保留旧图 |
+| `qca.enabled` | true | 是否使用外部 QCA 运行时；`false` 时使用通用 Chat 兜底 |
 
 ### 身份与认证
 
 | 字段 | 说明 |
 |---|---|
 | `auth.hubBaseUrl` | 学习中心/业务认证地址（本地/内网） |
+| `auth.required` | 是否启用登录校验；本地演示可设 `false` 并配合回环访问码 |
 | `auth.requireLearningAccess` | 是否要求已开通权限 |
 | `aiproAuth.keyFile` | HMAC 能力令牌签名密钥路径 |
 | `aiproAuth.baseUrl` | 能力令牌 audience/业务 API 地址 |
@@ -799,8 +836,10 @@ api scope is not declared in the privacy agreement
 4. **小程序录音无 AEC 参数**：服务端闸门是主要防线；不同机型/音量下高音量打断阈值可能需要调优。
 5. **Live 小语种质量**：印尼语、日语等发音不稳定；不要用 Live 做多语言准确性承诺。
 6. **混合架构**：后续可将 Live 作为前台理解与轮次控制，输出文本经多语言 TTS 播报，以同时获得双工感和多语言音色，但需要重新设计停顿对齐、打断与播放同步。
-7. **外部 Agent/CLI 适配**：本仓库提供 QCA 适配器接口与只读工具策略，不包含具体业务 Agent 与学习中心实现；接入时请替换为你自己的服务并做权限校验。
+7. **外部 Agent/CLI 适配**：本仓库提供 QCA 适配器接口与只读工具策略，不包含具体业务 Agent 与学习中心实现；分享版提供通用 Chat 兜底用于本地跑通，生产接入时请替换为你自己的服务并做权限校验。
 8. **提示词为示例**：`server/prompts/` 只保留通用示例，生产人设与业务资料请在部署环境覆盖，且不要提交到公开仓库。
+9. **高管摘要的边界**：`executive` 字段由模型基于本轮回答填写，数字必须原样出现在回答/知识中才会保留；缺失的风险/下一步不会补造。它是决策辅助，不代替人工判断；正式使用请保留“关键决策请人工确认”的边界提示。
+10. **泳道图容量**：语义泳道模板支持 2-5 个角色、2-4 个阶段、最多 8 个活动、14 条连线；超过时请拆分为多张图。
 
 ---
 

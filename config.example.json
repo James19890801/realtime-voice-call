@@ -3,9 +3,9 @@
   "port": 18780,
   "voiceEngine": "live",
   "auth": {
-    "required": true,
+    "required": false,
     "hubBaseUrl": "http://127.0.0.1:8910",
-    "requireLearningAccess": true,
+    "requireLearningAccess": false,
     "allowAccessCodeLoopback": true,
     "timeoutMs": 4000
   },
@@ -40,7 +40,7 @@
   "miniprogramStorePath": "/var/lib/voice-call/miniprogram.sqlite",
   "metricsPath": "/var/lib/voice-call/metrics.sqlite",
   "aiproAuth": {
-    "enabled": true,
+    "enabled": false,
     "keyFile": "/etc/voice-call/aipro-signing.key",
     "baseUrl": "https://your-domain.example",
     "superadminIds": [],
@@ -49,6 +49,9 @@
   "miniprogram": {
     "enabled": true,
     "appId": "wx0000000000000000",
+    "reviewBindCode": "",
+    "reviewName": "",
+    "reviewPhone": "",
     "bindTtlMs": 600000,
     "grantTtlMs": 2592000000
   },
@@ -71,6 +74,15 @@
     "maxConcurrentCalls": 4,
     "sessionsPerIpPerWindow": 12,
     "sessionsPerProfilePerWindow": 10,
-    "sessionWindowMs": 600000
+    "sessionWindowMs": 600000,
+    "detachGraceMs": 90000
+  },
+  "visual": {
+    "enabled": true,
+    "model": "qwen-flash",
+    "timeoutMs": 16000
+  },
+  "qca": {
+    "enabled": false
   }
 }

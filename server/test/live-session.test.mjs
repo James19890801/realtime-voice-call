@@ -32,7 +32,7 @@ function makeSession(t, clock = null) {
     profile: { id: 'p-owner', name: '测试用户' },
     aiproContext: {
       environmentVariables: { AIPRO_BASE_URL: 'https://your-domain.example', AIPRO_CAPABILITY: 'tok', AIPRO_MESSAGE_ID: 'm1' },
-      principal: { channel: 'wechat', senderId: 'owner_demo', role: 'superadmin' }
+      principal: { channel: 'wechat', senderId: 'owner-demo', role: 'superadmin' }
     },
     deps: {
       LiveWebSocket: class extends FakeUpstream { constructor(url, opts) { super(url, opts); upstream = this; } },
@@ -88,7 +88,7 @@ test('Live session proxies audio, transcripts and tool calls', async (t) => {
   assert.equal(qca.length, 1);
   assert.equal(qca[0].environmentVariables.AIPRO_CAPABILITY, 'tok');
   assert.equal(qca[0].toolParameterContext.role, 'superadmin');
-  assert.match(qca[0].message, /aipro/);
+  assert.match(qca[0].message, /\/data\/bin\/aipro/);
 
   upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '目前报名 7 人。' }));
   upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: Buffer.alloc(1280, 3).toString('base64') }));
@@ -105,7 +105,11 @@ test('Live session proxies audio, transcripts and tool calls', async (t) => {
   session.onAudio(Buffer.alloc(1280, 1));
   assert.equal(upstream.sent.filter(item => item.type === 'session.input_audio.append').length, inputBeforeEnd);
   session.onClientMessage(JSON.stringify({ type: 'playback_ended', turnId: 'turn' }));
-  await sleep(260);
+  // Short tail guard (80ms) prevents immediate speaker echo without swallowing the first words of the next turn.
+  await sleep(35);
+  session.onAudio(Buffer.alloc(1280, 1));
+  assert.equal(upstream.sent.filter(item => item.type === 'session.input_audio.append').length, inputBeforeEnd);
+  await sleep(80);
   session.onAudio(Buffer.alloc(1280, 1));
   assert.equal(upstream.sent.filter(item => item.type === 'session.input_audio.append').length, inputBeforeEnd + 1);
   session.close('test_done');
@@ -131,7 +135,13 @@ test('delayed user transcript does not interrupt an already-started Live answer'
   session.close('test_done');
 });
 
-test('Live session gates speaker echo and allows loud barge-in without self-loop', async () => {
+function pcmConstant(amplitude, bytes = 1280) {
+  const buf = Buffer.alloc(bytes);
+  for (let i = 0; i < bytes; i += 2) buf.writeInt16LE(amplitude, i);
+  return buf;
+}
+
+test('Live session gates headphone low echo and allows loud voice barge-in', async () => {
   const clock = { now: 1_000_000 };
   const { session, client, getUpstream } = makeSession(null, clock);
   const started = session.start();
@@ -143,29 +153,197 @@ test('Live session gates speaker echo and allows loud barge-in without self-loop
   await started;
   session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
   upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '我现在说明天安排。' }));
-  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: Buffer.alloc(1280, 2).toString('base64') }));
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(2400).toString('base64') }));
   assert.equal(client.json('audio_start').length, 1);
 
   const countInputs = () => upstream.sent.filter(item => item.type === 'session.input_audio.append').length;
   assert.equal(countInputs(), 0);
-  clock.now += 500;
-  const echo = Buffer.alloc(1280);
-  for (let i = 0; i < 1280; i += 2) echo.writeInt16LE(1600, i);
-  for (let i = 0; i < 5; i++) session.onAudio(echo);
+  // Headphone environment: low ambient/bleed during calibration window
+  const quietBleed = pcmConstant(500);
+  for (let i = 0; i < 6; i++) {
+    clock.now += 250;
+    session.onAudio(quietBleed);
+  }
   assert.equal(countInputs(), 0);
   assert.equal(client.json('interrupted').length, 0);
 
-  const loud = Buffer.alloc(1280);
-  for (let i = 0; i < 1280; i += 2) loud.writeInt16LE(8000, i);
-  session.onAudio(loud);
-  session.onAudio(loud);
+  // User speaks loudly into earphone mic (4 consecutive frames)
+  const loud = pcmConstant(8500);
+  for (let i = 0; i < 3; i++) {
+    clock.now += 40;
+    session.onAudio(loud);
+  }
   assert.equal(client.json('interrupted').length, 0);
+  clock.now += 40;
   session.onAudio(loud);
   assert.equal(client.json('interrupted').length, 1);
   assert.equal(client.json('audio_clear').length, 1);
-  assert.equal(countInputs(), 3);
-  assert.equal(client.json('user_transcript').length, 0);
+  assert.equal(countInputs(), 4);
   session.close('test_done');
+});
+
+test('Live session does not self-interrupt on delayed loud iPhone speakerphone echo', async () => {
+  const clock = { now: 2_000_000 };
+  const { session, client, getUpstream } = makeSession(null, clock);
+  const started = session.start();
+  const upstream = getUpstream();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview' } }));
+  await started;
+  session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
+
+  // Emit AI speech in 400ms bursts like Qwen Live (rms ~0.12)
+  const aiChunk = pcmConstant(4000, 7680);
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '营销管理流程分为四个核心阶段。' }));
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: aiChunk.toString('base64') }));
+  assert.equal(client.json('audio_start').length, 1);
+
+  // First 560ms: network + client jitter lead -> mic only hears quiet room noise (rms ~0.01)
+  const roomNoise = pcmConstant(320);
+  for (let i = 0; i < 14; i++) {
+    clock.now += 40;
+    session.onAudio(roomNoise);
+  }
+  // At t=560..1400ms: speakerphone echo arrives loudly (rms ~0.24 - 0.35)
+  const speakerEcho1 = pcmConstant(8200); // rms 0.25
+  for (let i = 0; i < 20; i++) {
+    clock.now += 40;
+    if (i % 10 === 0) upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: aiChunk.toString('base64') }));
+    session.onAudio(speakerEcho1);
+  }
+  // At t=1400..3000ms: even louder stressed syllable echo (rms ~0.42) arrives!
+  const speakerEchoLoud = pcmConstant(13800); // rms 0.42
+  for (let i = 0; i < 25; i++) {
+    clock.now += 40;
+    if (i % 10 === 0) upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: aiChunk.toString('base64') }));
+    session.onAudio(speakerEchoLoud);
+  }
+  // Must have ZERO false self-interruptions and ZERO echo audio sent upstream!
+  assert.equal(client.json('interrupted').length, 0);
+  assert.equal(client.json('audio_clear').length, 0);
+  assert.equal(upstream.sent.filter(item => item.type === 'session.input_audio.append').length, 0);
+  session.close('test_done');
+});
+
+test('client interrupt suppresses continuing upstream audio tail and ignores stale echo transcript', async () => {
+  const clock = { now: 3_000_000 };
+  const { session, client, getUpstream } = makeSession(null, clock);
+  const started = session.start();
+  const upstream = getUpstream();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview' } }));
+  await started;
+  session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
+
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '第一步是市场洞察，第二步是线索获取。' }));
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(4000, 7680).toString('base64') }));
+  assert.equal(client.json('audio_start').length, 1);
+  const audioCountBefore = client.binary.length;
+
+  // User taps interrupt button
+  clock.now += 600;
+  session.onClientMessage(JSON.stringify({ type: 'interrupt' }));
+  assert.equal(client.json('audio_clear').length, 1);
+
+  // Stale 1-char echo transcript arrives 100ms later + upstream keeps pouring old response audio for 5s
+  clock.now += 100;
+  upstream.emit('message', JSON.stringify({ type: 'session.input_transcript.delta', delta: '前' }));
+  for (let i = 0; i < 20; i++) {
+    clock.now += 250;
+    upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(4000, 7680).toString('base64') }));
+  }
+  // Old audio tail MUST NOT leak back to client!
+  assert.equal(client.binary.length, audioCountBefore);
+  assert.equal(client.json('audio_start').length, 1);
+
+  // Upstream goes silent for 1050ms after interrupt hold, then starts a brand new reply -> plays cleanly!
+  clock.now += 1050;
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: Buffer.alloc(7680).toString('base64') }));
+  clock.now += 100;
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '好的，我们换个话题。' }));
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(4000, 7680).toString('base64') }));
+  assert.equal(client.json('audio_start').length, 2);
+  assert.equal(client.binary.length, audioCountBefore + 1);
+  session.close('test_done');
+});
+
+test('mid-sentence Qwen burst pause of 750ms does not prematurely chop turn', async () => {
+  const { session, client, getUpstream } = makeSession(null);
+  const started = session.start();
+  const upstream = getUpstream();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview' } }));
+  await started;
+  session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
+
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '第一句先讲重点，' }));
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(4000, 7680).toString('base64') }));
+  assert.equal(client.json('audio_start').length, 1);
+  await sleep(750);
+  // Must STILL be on the same turn (not finalized at 600ms!)
+  assert.equal(client.json('audio_end').length, 0);
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '第二句接着展开。' }));
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(4000, 7680).toString('base64') }));
+  assert.equal(client.json('audio_start').length, 1);
+  assert.equal(await waitFor(() => client.json('audio_end').length === 1, 1600), true);
+  session.close('test_done');
+});
+
+test('static greeting calibrates speakerphone echo profile and blocks tail echo', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'vc-greet-'));
+  const greetFile = join(dir, 'greeting.pcm');
+  // 1.0s of voiced 24kHz PCM16 (48000 bytes, rms ~0.12)
+  writeFileSync(greetFile, pcmConstant(4000, 48000));
+  const clock = { now: 4_000_000 };
+  const client = new FakeWs();
+  let upstream = null;
+  const config = sessionConfig({
+    voiceEngine: 'live',
+    session: { ...sessionConfig().session, greeting: true },
+    live: { enabled: true, url: 'wss://example.invalid/live', frontModel: 'qwen-audio-4.0-realtime-preview', voice: 'wulong', greetingAudioPath: greetFile },
+    tts: { endpoint: 'https://example.invalid/tts', apiKey: 'key', ownerVoice: 'voice', timeoutMs: 5000 }
+  });
+  const session = new VoiceCallLiveSession({
+    ws: client, config, sessionId: 'vc_greet_test', ip: '127.0.0.1',
+    metrics: null, logger: () => {}, now: () => clock.now,
+    deps: { LiveWebSocket: class extends FakeUpstream { constructor(u, o) { super(u, o); upstream = this; } } }
+  });
+  try {
+    const started = session.start();
+    upstream.readyState = 1;
+    upstream.emit('open');
+    await sleep(5);
+    upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview' } }));
+    await started;
+    session.onClientMessage(JSON.stringify({ type: 'start', greet: true }));
+    assert.equal(client.json('audio_start').length, 1);
+    assert.equal(await waitFor(() => client.json('audio_end').length === 1, 1500), true);
+
+    // Speakerphone echo arrives at t=400..1300ms (after 280ms client jitter buffer)
+    clock.now += 400;
+    for (let i = 0; i < 20; i++) {
+      clock.now += 40;
+      session.onAudio(pcmConstant(10000)); // rms 0.305
+    }
+    // Tail echo at t=1400ms (past greeting duration 1000ms, still inside guard!) must be gated
+    clock.now += 200;
+    session.onAudio(pcmConstant(7000));
+    assert.equal(upstream.sent.filter(item => item.type === 'session.input_audio.append').length, 0);
+    assert.ok(session.sessionEchoPeakRms >= 0.3);
+    assert.ok(session.sessionEchoGain >= 1.5);
+    session.close('test_done');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 async function waitFor(fn, timeoutMs = 1000) {
@@ -176,3 +354,113 @@ async function waitFor(fn, timeoutMs = 1000) {
   }
   return fn();
 }
+
+test('Live session blocks pre-ready upstream audio and retries voice mismatch on session.updated', async () => {
+  const { session, client, getUpstream } = makeSession(null);
+  const started = session.start();
+  const upstream = getUpstream();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  // Pre-session.updated audio (default female yunshu) MUST be completely ignored
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(5000, 7680).toString('base64') }));
+  assert.equal(client.binary.length, 0);
+  assert.equal(client.json('audio_start').length, 0);
+
+  // First session.updated reports mismatched voice -> triggers retry session.update
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview', voice: 'yunshu' } }));
+  await sleep(10);
+  const updates = upstream.sent.filter(item => item.type === 'session.update');
+  assert.equal(updates.length, 2);
+  assert.equal(updates[1].session.voice, 'wulong');
+  assert.equal(session.upstreamReady, false);
+
+  // Second session.updated confirms desired voice wulong
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview', voice: 'wulong' } }));
+  await started;
+  assert.equal(session.upstreamReady, true);
+  assert.equal(client.json('ready').length, 1);
+
+  // Active greetingTurnId must block any overlapping upstream audio
+  session.greetingTurnId = 'greet_active';
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '冲突语音' }));
+  upstream.emit('message', JSON.stringify({ type: 'session.output_audio.delta', delta: pcmConstant(5000, 7680).toString('base64') }));
+  assert.equal(client.binary.length, 0);
+  session.greetingTurnId = null;
+  session.close('test_done');
+});
+
+test('Live session streams visual mid-answer, keeps diagram across short turns, and clears only when requested', async () => {
+  const calls = [];
+  const client = new FakeWs();
+  let upstream = null;
+  const config = sessionConfig({
+    voiceEngine: 'live',
+    live: { enabled: true, url: 'wss://example.invalid/live', frontModel: 'qwen-audio-4.0-realtime-preview', voice: 'wulong' },
+    tts: { endpoint: 'https://example.invalid/tts', apiKey: 'key', ownerVoice: 'voice', timeoutMs: 5000 },
+    planVisual: async (req) => {
+      calls.push(req);
+      if (req.question.includes('嗯嗯')) return { kind: 'none', explicit: true, clear: false, source: 'model' };
+      return {
+        kind: 'flow', kindLabel: '流程', title: 'IPD研发流程', template: 'flow_h4', source: 'model',
+        slots: { title: 'IPD研发流程', items: [{ label: '立项', sub: '明确目标' }, { label: '计划', sub: '拉齐规格' }, { label: '开发', sub: '并行交付' }, { label: '发布', sub: '试点上线' }] }
+      };
+    }
+  });
+  const session = new VoiceCallLiveSession({
+    ws: client, config, sessionId: 'vc_vis_test', ip: '127.0.0.1',
+    metrics: null, logger: () => {},
+    deps: { LiveWebSocket: class extends FakeUpstream { constructor(u, o) { super(u, o); upstream = this; } } }
+  });
+  const started = session.start();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview', voice: 'wulong' } }));
+  await started;
+  session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
+
+  // Short question (<8 chars) followed by substantive streaming assistant answer (>=30 chars)
+  session.history.push({ role: 'user', content: '讲讲IPD' });
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: 'IPD研发管理包含立项评估、方案计划、跨部门并行开发以及试点发布四个核心阶段。' }));
+  assert.equal(await waitFor(() => client.json('visual_payload').length === 1, 500), true);
+  assert.equal(client.json('audio_end').length, 0); // Rendered mid-answer BEFORE turn ended!
+  assert.equal(client.json('visual_payload')[0].visual.template, 'flow_h4');
+  assert.ok(session.currentVisual && session.currentVisual.template === 'flow_h4');
+
+  // Non-clear kind:none must NOT wipe the displayed diagram
+  session.sendVisualPayload('turn_short', { kind: 'none', explicit: true, clear: false });
+  assert.equal(client.json('visual_payload').length, 1);
+  assert.ok(session.currentVisual && session.currentVisual.template === 'flow_h4');
+
+  // Explicit clear utterance clears diagram with clear:true
+  session.assistant = null;
+  upstream.emit('message', JSON.stringify({ type: 'session.input_transcript.delta', delta: '把图关掉' }));
+  session.finalizeUser();
+  assert.equal(client.json('visual_payload').length, 2);
+  assert.equal(client.json('visual_payload')[1].visual.clear, true);
+  assert.equal(session.currentVisual, null);
+  session.close('test_done');
+});
+
+test('Live session re-arms outputEndTimer after ask_aipro finishes so input gate never deadlocks', async () => {
+  const { session, client, getUpstream } = makeSession(null);
+  const started = session.start();
+  const upstream = getUpstream();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview', voice: 'wulong' } }));
+  await started;
+  session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
+
+  // Pre-tool filler sets this.assistant, then tool runs and upstream stays silent afterwards
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '我帮你查一下。' }));
+  upstream.emit('message', JSON.stringify({
+    type: 'session.event',
+    event: { type: 'response.output_item.added', item: { type: 'function_call', name: 'ask_aipro', call_id: 'call_stall', arguments: '{"question":"查一下"}' } }
+  }));
+  assert.equal(await waitFor(() => upstream.sent.some(item => item.type === 'session.item.create'), 1000), true);
+  assert.ok(session.outputEndTimer !== null);
+  session.close('test_done');
+});

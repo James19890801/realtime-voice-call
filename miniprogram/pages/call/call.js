@@ -1,4 +1,8 @@
 const config = require('../../config.js');
+const { layoutDiagram } = require('../../utils/diagram-layout.js');
+const { drawDiagram } = require('../../utils/diagram-canvas.js');
+const { buildTemplatePlan } = require('../../utils/template-build.js');
+const { setupCanvas, drawPlan } = require('../../utils/template-canvas.js');
 
 const STATE_LABELS = {
   idle: '准备就绪',
@@ -12,7 +16,249 @@ const STATE_LABELS = {
 
 const DEFAULT_HINT = '戴上耳机，点击下方按钮开始';
 const FRAME_BYTES = 1280;
-const DIAL_MIN_MS = 4200;
+const DIAL_MIN_MS = 1800;
+const AUDIO_JITTER_LEAD = 0.28;
+const AUDIO_UNDERRUN_LEAD = 0.16;
+const AUDIO_MIN_MARGIN = 0.005;
+const RECONNECT_DELAYS = [300, 600, 1000, 1500, 2000, 2500, 3000, 3000, 3000, 3000, 3000, 3000];
+
+const HOLO_SYMBOLS = ['0', '1', '◇', '◆', '#', '⟡', '⌁', '◈', '▮', '▯', '✦', '⌬'];
+
+function holoHash(text) {
+  let h = 2166136261;
+  const str = String(text || '');
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function holoTail(seed, binary) {
+  let h = (seed >>> 0) || 1;
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    out += binary ? (h & 1 ? '1' : '0') : HOLO_SYMBOLS[h % HOLO_SYMBOLS.length];
+  }
+  return out;
+}
+
+function extractHoloNodes(text, concepts, history = []) {
+  const seen = new Set();
+  const nodes = [];
+  const add = (label, kind) => {
+    const clean = String(label || '').replace(/[「」“”"'`]/g, '').trim().slice(0, 10);
+    if (!clean || clean.length < 2 || seen.has(clean)) return;
+    seen.add(clean);
+    nodes.push({ label: clean, kind: kind || 'concept' });
+  };
+  for (const c of concepts || []) add(c && (c.term || c.matched), 'concept');
+  if (nodes.length < 2) {
+    const parts = String(text || '').split(/[，。；;！？!?\n、,:：]+|→|->|=>|—|\|+/).map(x => x.trim());
+    for (const part of parts) {
+      if (nodes.length >= 4) break;
+      add(part.replace(/^[0-9一二三四五六七八九十]+[.、）)]\s*/, ''), 'text');
+    }
+  }
+  if (nodes.length < 4) {
+    for (const item of history || []) {
+      if (nodes.length >= 4) break;
+      add(item, 'memory');
+    }
+  }
+  if (!nodes.length) {
+    [['语音', 'concept'], ['理解', 'concept'], ['执行', 'concept'], ['反馈', 'concept']].forEach(([x, k]) => add(x, k));
+  }
+  const lastCurrent = nodes.reduce((last, item, index) => item.kind === 'memory' ? last : index, 0);
+  return nodes.slice(0, 4).map((item, index) => ({
+    id: 'n_' + index,
+    label: item.label,
+    kind: item.kind,
+    active: item.kind !== 'memory' && index === lastCurrent,
+    delay: 120 + index * 120
+  }));
+}
+
+function splitSegmentsClauses(segments) {
+  const clauses = [];
+  let current = [];
+  const flush = () => {
+    if (current.length) {
+      clauses.push({ id: 'cl_' + clauses.length, segments: current, isCurrent: false });
+      current = [];
+    }
+  };
+  for (const seg of segments || []) {
+    if (!seg) continue;
+    const text = String(seg.text || '');
+    if (seg.type === 'concept') {
+      current.push(Object.assign({}, seg, { key: 'clg_' + clauses.length + '_' + current.length }));
+      continue;
+    }
+    let buf = '';
+    for (const ch of text) {
+      buf += ch;
+      if (/[。！？；!?;\n]/.test(ch)) {
+        if (buf) current.push({ key: 'clt_' + clauses.length + '_' + current.length, type: 'text', text: buf });
+        buf = '';
+        flush();
+      }
+    }
+    if (buf) current.push({ key: 'clt_' + clauses.length + '_' + current.length, type: 'text', text: buf });
+  }
+  flush();
+  if (clauses.length) clauses[clauses.length - 1].isCurrent = true;
+  return clauses;
+}
+
+function emptyHoloScene() {
+  return {
+    kind: 'none', kindLabel: '待机', title: '', source: 'model', complexity: 'none',
+    nodes: [], cells: [], bars: [], layers: [], treeNodes: [],
+    house: null, valueChain: null, mindMap: null, cycle: null,
+    showMatrix: false, showBars: false, isSmallTalk: true
+  };
+}
+
+function sanitizeHoloVisual(input) {
+  if (!input || typeof input !== 'object') return null;
+  const allowed = ['flow', 'matrix', 'metrics', 'concept_graph', 'plan_cards', 'tree', 'problem_tree', 'pyramid', 'architecture', 'house', 'value_chain', 'mind_map', 'cycle'];
+  if (!allowed.includes(input.kind)) return null;
+  const label = (v) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 10);
+  const layers = (Array.isArray(input.layers) ? input.layers : []).map((layer, i) => ({
+    id: 'ly_' + i,
+    label: String(layer && layer.label || '').trim().slice(0, 12),
+    derived: !!(layer && layer.derived),
+    items: (Array.isArray(layer && layer.items) ? layer.items : []).map((item, j) => ({
+      id: 'li_' + i + '_' + j,
+      label: String(typeof item === 'string' ? item : (item && item.label) || '').trim().slice(0, 10),
+      derived: !!(item && item.derived)
+    })).filter(item => item.label.length >= 2).slice(0, 3)
+  })).filter(layer => layer.label.length >= 2).slice(0, 4);
+  const treeNodes = (Array.isArray(input.treeNodes) ? input.treeNodes : []).map((node, i) => ({
+    id: 'tn_' + i,
+    label: String(node && node.label || '').trim().slice(0, 10),
+    parent: node && node.parent !== null && Number.isInteger(node.parent) ? node.parent : null,
+    level: Math.max(0, Math.min(2, Number(node && node.level) || 0)),
+    derived: !!(node && node.derived)
+  })).filter(node => node.label.length >= 2).slice(0, 7);
+  const treeRows = [];
+  for (const node of treeNodes) {
+    let row = treeRows.find(item => item.level === node.level);
+    if (!row) { row = { level: node.level, nodes: [] }; treeRows.push(row); }
+    row.nodes.push(node);
+  }
+  treeRows.sort((a, b) => a.level - b.level);
+  const nodes = (Array.isArray(input.nodes) ? input.nodes : []).map((n, i) => ({ id: 'mn_' + i, label: label(n && n.label), kind: n && n.derived ? 'derived' : 'concept', derived: !!(n && n.derived), active: i === Math.max(0, Math.min(3, (input.nodes || []).length - 1)), delay: 110 + i * 110 })).filter(n => n.label.length >= 2).slice(0, 5);
+  const cells = (Array.isArray(input.cells) ? input.cells : []).map((c, i) => ({ id: 'mc_' + i, label: label(c && c.label), derived: !!(c && c.derived), hot: i === 0, delay: 80 + i * 80 })).filter(c => c.label.length >= 2).slice(0, 4);
+  const bars = (Array.isArray(input.bars) ? input.bars : []).map((b, i) => ({ id: 'mb_' + i, label: label(b && b.label), value: Math.max(8, Math.min(100, Number(b && b.value) || 50)), display: String(b && b.display || '').trim().slice(0, 14), delay: 160 + i * 120 })).filter(b => b.label.length >= 2 && b.display).slice(0, 4);
+  const clean = (v, n) => String(v || '').trim().slice(0, n);
+  const houseRaw = input.house && typeof input.house === 'object' ? input.house : null;
+  const house = houseRaw ? {
+    roof: clean(houseRaw.roof, 12),
+    beam: clean(houseRaw.beam, 12),
+    core: clean(houseRaw.core, 12),
+    pillars: (Array.isArray(houseRaw.pillars) ? houseRaw.pillars : []).map(x => typeof x === 'string' ? clean(x, 10) : clean(x && x.label, 10)).filter(Boolean).slice(0, 4),
+    foundation: (Array.isArray(houseRaw.foundation) ? houseRaw.foundation : []).map(x => typeof x === 'string' ? clean(x, 10) : clean(x && x.label, 10)).filter(Boolean).slice(0, 3)
+  } : null;
+  const vcRaw = input.valueChain && typeof input.valueChain === 'object' ? input.valueChain : null;
+  const valueChain = vcRaw ? {
+    support: (Array.isArray(vcRaw.support) ? vcRaw.support : []).map(x => clean(x, 10)).filter(Boolean).slice(0, 3),
+    primary: (Array.isArray(vcRaw.primary) ? vcRaw.primary : []).map(x => clean(x, 10)).filter(Boolean).slice(0, 5),
+    margin: clean(vcRaw.margin, 12) || '价值'
+  } : null;
+  const mmRaw = input.mindMap && typeof input.mindMap === 'object' ? input.mindMap : null;
+  const mindMap = mmRaw ? {
+    root: clean(mmRaw.root, 12),
+    branches: (Array.isArray(mmRaw.branches) ? mmRaw.branches : []).map(b => ({
+      label: clean(b && b.label, 10),
+      children: (Array.isArray(b && b.children) ? b.children : []).map(x => clean(x, 10)).filter(Boolean).slice(0, 2)
+    })).filter(b => b.label.length >= 2).slice(0, 5)
+  } : null;
+  const cyRaw = input.cycle && typeof input.cycle === 'object' ? input.cycle : null;
+  const cycle = cyRaw ? {
+    center: clean(cyRaw.center, 12),
+    nodes: (Array.isArray(cyRaw.nodes) ? cyRaw.nodes : []).map(x => clean(x, 10)).filter(Boolean).slice(0, 6)
+  } : null;
+  const hasHouse = input.kind === 'house' && house && (house.roof || house.pillars.length || house.foundation.length);
+  const hasValue = input.kind === 'value_chain' && valueChain && (valueChain.support.length || valueChain.primary.length);
+  const hasMind = input.kind === 'mind_map' && mindMap && mindMap.root && mindMap.branches.length;
+  const hasCycle = input.kind === 'cycle' && cycle && cycle.nodes.length >= 2;
+  if (!nodes.length && !cells.length && !bars.length && !layers.length && !treeNodes.length && !hasHouse && !hasValue && !hasMind && !hasCycle) return null;
+  return {
+    kind: input.kind,
+    kindLabel: String(input.kindLabel || '').trim().slice(0, 12) || '全息图谱',
+    title: String(input.title || '').trim().slice(0, 24),
+    source: 'model',
+    glyph: String(input.glyph || '0101 0110 0011 1010').slice(0, 80),
+    nodes, cells, bars, layers, treeRows, treeNodes,
+    house: hasHouse ? house : null,
+    valueChain: hasValue ? valueChain : null,
+    mindMap: hasMind ? mindMap : null,
+    cycle: hasCycle ? cycle : null,
+    complexity: input.complexity || 'standard',
+    showMatrix: input.kind === 'matrix' && cells.length >= 2,
+    showBars: bars.length > 0,
+    isSmallTalk: false
+  };
+}
+
+function buildHoloScene({ userText = '', assistantText = '', concepts = [], history = [], state = 'idle' } = {}) {
+  const source = String(assistantText || userText || '').trim();
+  let kind = 'idle';
+  let kindLabel = '待机待命';
+  if (/(架构|流程|步骤|路径|阶段|闭环|链路|模块|系统|方案|实施|部署|顺序)/.test(source)) {
+    kind = 'flow'; kindLabel = '方案构建';
+  } else if (/(矩阵|对比|维度|评估|指标|数据|统计|数量|比例|排名|趋势|热力|分析|洞察)/.test(source)) {
+    kind = 'matrix'; kindLabel = '矩阵推演';
+  } else if ((concepts || []).length >= 2) {
+    kind = 'network'; kindLabel = '概念图谱';
+  } else if (state === 'thinking') {
+    kind = 'scan'; kindLabel = '深度推演';
+  } else if (assistantText) {
+    kind = 'scan'; kindLabel = '语义扫描';
+  } else if (userText) {
+    kind = 'scan'; kindLabel = '语音接入';
+  } else if (state === 'listening' || state === 'ready' || state === 'connecting') {
+    kind = 'scan'; kindLabel = '语音链路';
+  }
+  const seed = holoHash(source + '|' + String(userText || '').slice(-40));
+  const isSmallTalk = source.length < 22 && !(concepts || []).length && !/(架构|流程|步骤|路径|方案|矩阵|指标|对比|评估|分析|数据|系统|模块|计划|部署)/.test(source);
+  const nodes = isSmallTalk ? [] : extractHoloNodes(source, concepts, history);
+  const cells = nodes.slice(0, 4).map((node, i) => ({
+    id: 'm_' + i,
+    label: node.label,
+    hot: node.active,
+    delay: 80 + i * 70
+  }));
+  const metrics = [];
+  const metricRe = /([A-Za-z\u4e00-\u9fa5]{2,10})[^0-9]{0,8}(\d+(?:\.\d+)?)\s*(%|倍|人|分钟|秒|小时|天|周|月|年|元|万|个)/g;
+  let mm;
+  while ((mm = metricRe.exec(source)) && metrics.length < 4) {
+    const num = Number(mm[2]);
+    if (!Number.isFinite(num)) continue;
+    const unit = mm[3];
+    const width = unit === '%' ? Math.max(8, Math.min(100, Math.round(num)))
+      : Math.max(14, Math.min(100, Math.round(Math.log10(Math.max(1, num) + 1) * 42)));
+    metrics.push({
+      id: 'b_' + metrics.length,
+      label: mm[1].slice(-8),
+      value: width,
+      display: mm[2] + unit,
+      delay: 180 + metrics.length * 130
+    });
+  }
+  const glyph = Array.from({ length: 28 }, (_, i) => (((seed >>> (i % 24)) ^ i) & 1) ? '1' : '0').join(' ');
+  return {
+    kind, kindLabel,
+    code: 'SIG·' + (seed >>> 0).toString(16).toUpperCase().slice(0, 4),
+    glyph, nodes, cells, bars: metrics,
+    showMatrix: !isSmallTalk && cells.length >= 2 && (kind === 'matrix' || kind === 'network'),
+    showBars: !isSmallTalk && metrics.length > 0,
+    isSmallTalk
+  };
+}
 
 function isHanName(name) {
   return /^[\u4e00-\u9fa5]{2,15}(?:[·・][\u4e00-\u9fa5]{1,14})?$/.test(name);
@@ -40,12 +286,25 @@ Page({
     orbScale: 1,
     timerText: '00:00',
     captionScrollTop: 0,
+    captionPad: 140,
     userText: '',
     userPartial: false,
     assistantText: '',
     assistantSegments: [],
+    assistantClauses: [],
     assistantTurnId: '',
     speakingTurnId: '',
+    holoOpen: false,
+    holoScene: emptyHoloScene(),
+    diagramActive: false,
+    diagramLabels: [],
+    diagramW: 0,
+    diagramH: 0,
+    holoDecoding: false,
+    decodeTail: '',
+    holoGlitch: false,
+    holoCrystals: [],
+    captionExpanded: false,
     turnConcepts: [],
     showConceptGuide: false,
     activeConceptId: '',
@@ -110,6 +369,7 @@ Page({
     this.audioCtx = null;
     this.activeSources = [];
     this.nextPlayTime = 0;
+    this.playbackBlocked = false;
     this.pending = new Uint8Array(0);
     this.timerHandle = null;
     this.startedAt = 0;
@@ -117,11 +377,29 @@ Page({
     this.inCall = false;
     this.stopping = false;
     this.recorderActive = false;
+    this.lastRecorderFrameAt = 0;
+    this.recorderRestarting = false;
     this.pendingStart = false;
     this.orbScale = 1;
     this.lastEnergyTs = 0;
     this.audioTurnId = null;
     this.audioEndedTurnId = null;
+    this.holoTypingTimer = null;
+    this.holoCrystalTimer = null;
+    this.holoGlitchTimer = null;
+    this.holoCrystallizedTurn = '';
+    this.holoTargetText = '';
+    this.holoTargetSegments = [];
+    this.holoFullClauses = [];
+    this.lastCenteredClauseKey = '';
+    this.lastCenteredAt = 0;
+    this.holoRevealChars = 0;
+    this.holoFinal = false;
+    this.holoTurnId = '';
+    this.holoFlip = false;
+    this.lastHoloSceneJson = '';
+    this.lastHoloSceneAt = 0;
+    this.holoHistory = [];
     this.seenConceptIds = new Set();
     this.viewedConceptIds = new Set();
     this.conceptMeta = {};
@@ -136,7 +414,23 @@ Page({
     this.dialToneTimer = null;
     this.dialToneBuffer = null;
     this.dialStartedAt = 0;
+    this.diagramStageW = Math.max(280, Math.min(360, windowWidth - 36));
+    this.diagramDrawTimer = null;
+    this.diagramVibrateAt = 0;
+    this.captionCenterTimer = null;
+    this.cancelledTurns = new Set();
+    this.sessionInfo = null;
+    this.reconnecting = false;
+    this.reconnectAttempts = 0;
+    this.reconnectTimer = null;
+    this.reconnectRunner = null;
+    this.reconnectInFlight = false;
+    this.lastPongAt = 0;
     this.unloaded = false;
+    if (typeof wx.onNetworkStatusChange === 'function' && !this.networkHandler) {
+      this.networkHandler = (res) => this.onNetworkStatusChange(res);
+      try { wx.onNetworkStatusChange(this.networkHandler); } catch (e) {}
+    }
     if (typeof wx.setInnerAudioOption === 'function') {
       try { wx.setInnerAudioOption({ obeyMuteSwitch: false, speakerOn: true }); } catch (e) {}
     }
@@ -144,6 +438,22 @@ Page({
   },
 
   onShow() {
+    if (this.audioCtx && typeof this.audioCtx.resume === 'function') {
+      try { this.audioCtx.resume(); } catch (e) {}
+    }
+    if (this.inCall && !this.stopping && !this.unloaded) {
+      if (!this.muted && (!this.recorderActive || (this.lastRecorderFrameAt && Date.now() - this.lastRecorderFrameAt > 2500))) {
+        this.restartRecorder('foreground');
+      }
+      if (this.reconnecting) {
+        if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+        if (this.reconnectRunner) this.reconnectRunner();
+      } else if (!this.ws) {
+        this.handleSocketDrop('foreground_missing');
+      } else {
+        this.probeConnection('foreground_timeout');
+      }
+    }
     this.inspectMicPermission().then((info) => {
       if (info.status !== 'authorized') return;
       const patch = {};
@@ -162,6 +472,10 @@ Page({
 
   onUnload() {
     this.unloaded = true;
+    if (this.networkHandler && typeof wx.offNetworkStatusChange === 'function') {
+      try { wx.offNetworkStatusChange(this.networkHandler); } catch (e) {}
+    }
+    this.networkHandler = null;
     this.cleanup();
   },
 
@@ -237,7 +551,9 @@ Page({
       next.orbScale = 1;
       this.orbScale = 1;
     }
-    this.setData(next);
+    this.setData(next, () => {
+      this.refreshHoloOpen();
+    });
   },
 
   fmtTime(ms) {
@@ -273,13 +589,14 @@ Page({
     return { name, phone };
   },
 
-  postJson(path, data) {
+  postJson(path, data, timeoutMs) {
     return new Promise((resolve, reject) => {
       wx.request({
         url: config.apiBase + path,
         method: 'POST',
         header: { 'content-type': 'application/json' },
         data,
+        timeout: timeoutMs || 15000,
         success: resolve,
         fail: () => reject(fail('网络连接失败，请检查网络后再试。', 'network'))
       });
@@ -365,7 +682,7 @@ Page({
   async requestSession(profile) {
     const res = await this.postJson('/session', {
       client: 'miniprogram', name: profile.name, phone: profile.phone, consent: true
-    });
+    }, 12000);
     if (res.statusCode === 200 && res.data && res.data.token) return res.data;
     const err = (res.data && res.data.error) || '';
     const serverMessage = res.data && typeof res.data.message === 'string' ? res.data.message : '';
@@ -644,18 +961,22 @@ Page({
     }
     this.tapFeedback();
     this.muted = false;
+    this.startSocketDropped = false;
     this.ensureAudioContext();
-    this.startDialTone();
     this.seenConceptIds = new Set();
     this.viewedConceptIds = new Set();
     this.conceptMeta = {};
     this.clearMicroTimers();
+    this.cancelledTurns = new Set();
+    this.playbackBlocked = false;
+    this.resetHolo();
     this.captionPauseUntil = 0;
     this.lastTimerText = '00:00';
     this.setData({
       starting: true, ended: false, muted: false, errorText: '',
       userText: '', userPartial: false, assistantText: '', assistantSegments: [],
-      assistantTurnId: '', speakingTurnId: '', turnConcepts: [], showConceptGuide: false,
+      assistantTurnId: '', speakingTurnId: '', holoOpen: false, holoDecoding: false, decodeTail: '', assistantClauses: [],
+      holoScene: emptyHoloScene(), diagramActive: false, diagramLabels: [], diagramW: 0, diagramH: 0, turnConcepts: [], showConceptGuide: false,
       activeConceptId: '', sheetConceptList: [], conceptSheetMounted: false,
       conceptSheetVisible: false, activeConcept: null, interruptedFlash: false,
       timerText: '00:00', showPermissionSheet: false, permissionHint: '', permissionSubHint: ''
@@ -664,18 +985,46 @@ Page({
     try {
       if (config.privacyCheck !== false) await this.ensurePrivacy();
       await this.ensureRecordPermission();
-      const session = await this.requestSession(this.profile);
       this.ensureAudioContext();
-      await this.openSocket(session);
+      this.startDialTone();
+      let session = null;
+      let connectError = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          this.startSocketDropped = false;
+          if (!session) session = await this.requestSession(this.profile);
+          this.ensureAudioContext();
+          await this.openSocket(session);
+          connectError = null;
+          break;
+        } catch (error) {
+          connectError = error;
+          try { if (this.ws) this.ws.close({ code: 1000, reason: 'connect_retry' }); } catch (e) {}
+          this.ws = null;
+          const code = String((error && error.code) || '');
+          const retryable = ['socket', 'timeout', 'network', 'resume_failed'].includes(code) || /timeout|network|socket/i.test(code);
+          if (!retryable || attempt >= 2) break;
+          this.setCallState('connecting', '网络波动，正在重试连接…');
+          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+        }
+      }
+      if (connectError) throw connectError;
       const remainingDial = Math.max(0, DIAL_MIN_MS - (Date.now() - (this.dialStartedAt || Date.now())));
       if (remainingDial > 0) await new Promise(resolve => setTimeout(resolve, remainingDial));
       if (this.unloaded) { this.cleanupMedia(); return; }
+      if (this.startSocketDropped) {
+        throw fail('连接已断开，请重试。', 'socket');
+      }
+      if (!this.ws) {
+        throw fail('连接已断开，请重试。', 'socket');
+      }
       this.stopDialTone();
       this.startRecorder();
       this.sendJson({ type: 'start', greet: true });
       this.startTimer();
       this.inCall = true;
       this.muted = false;
+      this.startHeartbeat();
       this.setData({ inCall: true, starting: false, muted: false });
       this.setCallState('ready', '正在准备语音识别…');
       wx.setKeepScreenOn({ keepScreenOn: true });
@@ -690,6 +1039,7 @@ Page({
   },
 
   openSocket(session) {
+    this.sessionInfo = session;
     return new Promise((resolve, reject) => {
       const wsBase = config.apiBase.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:').replace(/\/$/, '');
       const task = wx.connectSocket({
@@ -698,15 +1048,18 @@ Page({
         success: () => {},
         fail: () => reject(fail('无法连接语音服务，请检查网络。', 'socket'))
       });
-      this.ws = task;
       let opened = false;
-      const timeout = setTimeout(() => { if (!opened) reject(fail('连接超时，请稍后再试。', 'timeout')); }, 10000);
+      const timeout = setTimeout(() => { if (!opened) { try { task.close({ code: 1000, reason: 'connect_timeout' }); } catch (e) {} reject(fail('连接超时，请稍后再试。', 'timeout')); } }, 9000);
       task.onOpen(() => {
         opened = true;
+        this.ws = task;
+        this.sessionInfo = session;
+        this.lastPongAt = Date.now();
         clearTimeout(timeout);
         resolve();
       });
       task.onMessage((res) => {
+        if (this.ws !== task) return;
         if (typeof res.data === 'string') {
           try { this.handleEvent(JSON.parse(res.data)); } catch (e) { console.warn('bad event', e); }
         } else {
@@ -715,15 +1068,160 @@ Page({
       });
       task.onError(() => {
         clearTimeout(timeout);
-        if (!opened) reject(fail('语音服务连接失败，请稍后再试。', 'socket'));
-        else if (this.inCall) this.endCall('连接出现波动，请重新开始。');
+        if (!opened) { reject(fail('语音服务连接失败，请稍后再试。', 'socket')); return; }
+        if (this.ws !== task) return;
+        if (this.data.starting && !this.inCall) this.startSocketDropped = true;
+        else if (this.inCall && !this.stopping) this.handleSocketDrop('error');
       });
       task.onClose(() => {
         clearTimeout(timeout);
-        if (!opened) reject(fail('语音服务连接已关闭。', 'socket'));
-        else if (this.inCall) this.endCall('通话连接已断开。');
+        if (!opened) { reject(fail('语音服务连接已关闭。', 'socket')); return; }
+        if (this.ws !== task) return;
+        if (this.data.starting && !this.inCall) this.startSocketDropped = true;
+        else if (this.inCall && !this.stopping) this.handleSocketDrop('close');
       });
     });
+  },
+
+  probeConnection(reason) {
+    if (!this.inCall || this.stopping || this.unloaded || this.reconnecting) return;
+    if (!this.ws) { this.handleSocketDrop(reason || 'probe_missing'); return; }
+    const pingAt = Date.now();
+    this.sendJson({ type: 'ping', at: pingAt });
+    setTimeout(() => {
+      if (this.inCall && !this.stopping && !this.reconnecting && !this.unloaded && (this.lastPongAt || 0) < pingAt) {
+        this.handleSocketDrop(reason || 'probe_timeout');
+      }
+    }, 2600);
+  },
+
+  onNetworkStatusChange(res) {
+    if (!this.inCall || this.stopping || this.unloaded) return;
+    if (res && res.isConnected) {
+      if (this.reconnecting) {
+        if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+        if (this.reconnectRunner) this.reconnectRunner();
+      } else if (!this.ws) {
+        this.handleSocketDrop('network_back');
+      } else {
+        this.probeConnection('network_back_timeout');
+      }
+    } else if (!this.reconnecting) {
+      this.setCallState('connecting', '网络波动，正在恢复连接…');
+    }
+  },
+
+  finishReconnect(notice) {
+    this.reconnecting = false;
+    this.reconnectAttempts = 0;
+    this.reconnectInFlight = false;
+    this.reconnectRunner = null;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    this.startHeartbeat();
+    this.setCallState('listening', notice);
+  },
+
+  handleSocketDrop(reason) {
+    if (this.reconnecting || !this.inCall || this.stopping || this.unloaded) return;
+    this.reconnecting = true;
+    this.reconnectAttempts = 0;
+    this.reconnectInFlight = false;
+    const oldWs = this.ws;
+    this.ws = null;
+    if (oldWs) { try { oldWs.close({ code: 1000, reason: 'reconnecting' }); } catch (e) {} }
+    this.stopPlayback();
+    this.setCallState('connecting', '网络波动，正在恢复连接…');
+    this.setData({ speakingTurnId: '' });
+    const attempt = async () => {
+      if (!this.reconnecting || !this.inCall || this.stopping || this.unloaded) return;
+      if (this.reconnectInFlight) return;
+      this.reconnectInFlight = true;
+      this.reconnectAttempts++;
+      const info = this.sessionInfo || {};
+      try {
+        let sessionData = null;
+        if (info.sessionId && info.token) {
+          const res = await this.postJson('/resume', { sessionId: info.sessionId, token: info.token }, 5000);
+          if (res.statusCode === 200 && res.data && res.data.token) {
+            sessionData = res.data;
+          } else if (res.statusCode === 404 || res.statusCode === 401) {
+            if (!this.profile) throw new Error('session_expired');
+            const fresh = await this.requestSession(this.profile);
+            await this.openSocket(fresh);
+            if (!this.inCall || this.stopping || this.unloaded) return;
+            this.finishReconnect('已重新连上，继续说。');
+            this.sendJson({ type: 'start', greet: false });
+            return;
+          } else if (res.statusCode === 429) {
+            throw new Error('rate_limited');
+          } else {
+            throw new Error('resume_failed');
+          }
+        } else if (this.profile) {
+          sessionData = await this.requestSession(this.profile);
+        } else {
+          throw new Error('session_missing');
+        }
+        if (!sessionData || !sessionData.token) throw new Error('resume_missing');
+        await this.openSocket(sessionData);
+        if (!this.inCall || this.stopping || this.unloaded) return;
+        this.finishReconnect('连接已恢复，继续说。');
+        this.sendJson({ type: 'resume' });
+      } catch (e) {
+        this.reconnectInFlight = false;
+        if (this.reconnecting && this.inCall && !this.stopping && !this.unloaded && this.reconnectAttempts < RECONNECT_DELAYS.length) {
+          const delay = RECONNECT_DELAYS[Math.min(this.reconnectAttempts - 1, RECONNECT_DELAYS.length - 1)];
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; attempt(); }, delay);
+          return;
+        }
+        this.reconnecting = false;
+        this.reconnectInFlight = false;
+        this.reconnectRunner = null;
+        if (this.inCall && !this.stopping) this.endCall('网络连接中断，请重新开始。');
+      }
+    };
+    this.reconnectRunner = attempt;
+    attempt();
+  },
+
+  startHeartbeat() {
+    this.stopHeartbeat();
+    this.lastPongAt = Date.now();
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.inCall || this.stopping || this.unloaded || this.reconnecting) return;
+      if (Date.now() - (this.lastPongAt || 0) > 10000) {
+        this.handleSocketDrop('heartbeat');
+        return;
+      }
+      this.sendJson({ type: 'ping', at: Date.now() });
+      if (!this.muted) {
+        if (!this.recorderActive) {
+          try { this.startRecorder(); } catch (e) {}
+        } else if (this.lastRecorderFrameAt && Date.now() - this.lastRecorderFrameAt > 3500) {
+          this.restartRecorder('watchdog');
+        }
+      }
+    }, 4000);
+  },
+
+  restartRecorder(reason) {
+    if (!this.inCall || this.muted || this.reconnecting || this.stopping || this.unloaded) return;
+    if (this.recorderRestarting) return;
+    this.recorderRestarting = true;
+    this.lastRecorderFrameAt = Date.now();
+    console.warn('restart recorder', reason || 'watchdog');
+    try {
+      if (this.recorder && this.recorderActive) this.recorder.stop();
+      else this.startRecorder();
+    } catch (e) {
+      try { this.startRecorder(); } catch (err) {}
+    }
+    setTimeout(() => { this.recorderRestarting = false; }, 900);
+  },
+
+  stopHeartbeat() {
+    if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
   },
 
   initRecorder() {
@@ -731,7 +1229,9 @@ Page({
       const recorder = wx.getRecorderManager();
       this.recorder = recorder;
       recorder.onFrameRecorded((res) => {
-        if (!this.inCall || this.muted || !res || !res.frameBuffer) return;
+        if (!this.inCall) return;
+        this.lastRecorderFrameAt = Date.now();
+        if (this.muted || this.reconnecting || !res || !res.frameBuffer) return;
         this.updateOrbEnergy(res.frameBuffer);
         this.appendAndSend(new Uint8Array(res.frameBuffer));
       });
@@ -760,6 +1260,7 @@ Page({
     if (!this.recorder) this.initRecorder();
     if (!this.recorder) throw fail('录音组件不可用，请重启应用后再试。', 'recorder');
     this.recorderActive = true;
+    this.lastRecorderFrameAt = Date.now();
     this.recorder.start({
       duration: 600000,
       sampleRate: 16000,
@@ -770,6 +1271,7 @@ Page({
   },
 
   updateOrbEnergy(arrayBuffer) {
+    if (this.data.holoOpen) return;
     const now = Date.now();
     if (now - (this.lastEnergyTs || 0) < 80) return;
     this.lastEnergyTs = now;
@@ -802,8 +1304,18 @@ Page({
 
   handleEvent(message) {
     switch (message.type) {
+      case 'pong':
+        this.lastPongAt = Date.now();
+        break;
+      case 'resumed':
+        this.lastPongAt = Date.now();
+        this.pendingAssistantMessage = null;
+        if (this.applyAssistantTimer) { clearTimeout(this.applyAssistantTimer); this.applyAssistantTimer = null; }
+        this.stopPlayback();
+        this.setCallState('listening', '连接已恢复，继续说。');
+        break;
       case 'ready':
-        if (this.data.starting) break;
+        if (this.data.starting || this.data.state === 'speaking' || this.data.state === 'thinking') break;
         this.setCallState('listening', '已经接通，直接说话就行；我说话时你可以随时插话。');
         break;
       case 'state':
@@ -821,31 +1333,51 @@ Page({
       case 'assistant_text':
         this.applyAssistantMessage(message);
         break;
-      case 'audio_start':
+      case 'audio_start': {
+        const wasBlocked = this.playbackBlocked;
+        this.playbackBlocked = false;
+        const prevEnded = !!this.audioEndedTurnId;
+        const nowTime = this.audioCtx ? (this.audioCtx.currentTime || 0) : 0;
+        const bufferedTail = (this.nextPlayTime || 0) - nowTime;
         this.audioEndedTurnId = null;
-        this.stopPlayback();
+        if (wasBlocked || !prevEnded || bufferedTail <= 0.02 || bufferedTail > 0.9) {
+          this.stopPlayback();
+        }
         this.audioTurnId = message.turnId || null;
         if (message.turnId && message.turnId !== this.data.speakingTurnId) {
           this.setData({ speakingTurnId: message.turnId });
         }
         break;
+      }
       case 'audio_end':
         this.audioEndedTurnId = message.turnId || this.audioTurnId;
         this.maybeSignalPlaybackEnded();
         break;
       case 'audio_clear':
+        this.playbackBlocked = true;
         this.audioTurnId = null;
         this.audioEndedTurnId = null;
         this.stopPlayback();
         if (this.data.speakingTurnId) this.setData({ speakingTurnId: '' });
         break;
-      case 'interrupted':
+      case 'interrupted': {
+        this.playbackBlocked = true;
+        const cancelled = message.turnId || this.data.speakingTurnId || this.data.assistantTurnId;
+        if (cancelled) this.cancelledTurns.add(cancelled);
+        if (this.applyAssistantTimer) { clearTimeout(this.applyAssistantTimer); this.applyAssistantTimer = null; }
+        this.pendingAssistantMessage = null;
+        this.stopHoloTyping();
+        this.cancelTemplateAnimation();
         this.audioTurnId = null;
         this.audioEndedTurnId = null;
         this.stopPlayback();
         if (this.data.speakingTurnId) this.setData({ speakingTurnId: '' });
         this.flashInterrupted();
         this.setCallState('listening', '好，你说。');
+        break;
+      }
+      case 'visual_payload':
+        this.applyModelVisual(message.turnId || '', message.visual);
         break;
       case 'error':
         if (message.message) {
@@ -882,7 +1414,387 @@ Page({
     return this.data.captionScrollTop === 99999 ? 100000 : 99999;
   },
 
+  stopHoloTyping() {
+    if (this.holoTypingTimer) {
+      clearInterval(this.holoTypingTimer);
+      this.holoTypingTimer = null;
+    }
+  },
+
+  applyModelVisual(turnId, raw) {
+    if (turnId && this.cancelledTurns && this.cancelledTurns.has(turnId)) return;
+    if (!raw || raw.kind === 'none' || raw.type === 'none') {
+      if (raw && raw.clear === true) {
+        this.lastMeaningfulScene = null;
+        this.lastHoloSceneJson = '';
+        this.currentTemplatePlan = null;
+        this.cancelTemplateAnimation();
+        if (this.diagramDrawTimer) { clearTimeout(this.diagramDrawTimer); this.diagramDrawTimer = null; }
+        this.setData({ holoScene: emptyHoloScene(), diagramActive: false, diagramLabels: [], diagramW: 0, diagramH: 0 });
+      }
+      return;
+    }
+    if (raw.template && raw.slots) {
+      let plan = null;
+      try { plan = buildTemplatePlan(raw.template, Object.assign({ kindLabel: raw.kindLabel || '', rich: raw.rich !== false }, raw.slots || {}), this.diagramStageW || 339); } catch (e) { console.warn('template plan failed', raw.template, e); return; }
+      if (!plan || !plan.parts || !plan.parts.length) return;
+      const nextKey = raw.template + '|' + JSON.stringify(raw.slots);
+      if (this.data.diagramActive && nextKey === this.lastHoloSceneJson) return;
+      const prevKind = this.data.holoScene && this.data.holoScene.kind;
+      const shouldVibrate = !this.data.diagramActive || prevKind !== raw.kind;
+      const now = Date.now();
+      this.lastMeaningfulScene = raw;
+      this.lastHoloSceneJson = nextKey;
+      this.currentTemplatePlan = plan;
+      this.setData({
+        holoScene: raw,
+        diagramActive: true,
+        diagramW: plan.width,
+        diagramH: plan.height,
+        diagramLabels: [],
+        captionExpanded: false
+      }, () => {
+        this.refreshHoloOpen();
+        this.animateTemplatePlan(plan, 0, false);
+        setTimeout(() => this.centerActiveCaption(), 340);
+        if (shouldVibrate && now - (this.diagramVibrateAt || 0) > 1500) {
+          this.diagramVibrateAt = now;
+          try { wx.vibrateShort({ type: 'light' }); } catch (e) {}
+        }
+      });
+      return;
+    }
+    this.currentTemplatePlan = null;
+    this.cancelTemplateAnimation();
+    const scene = sanitizeHoloVisual(raw);
+    if (!scene) return;
+    const nextJson = JSON.stringify(scene);
+    if (this.data.diagramActive && nextJson === this.lastHoloSceneJson) return;
+    const layout = layoutDiagram(scene, this.diagramStageW || 339);
+    if (!layout || !layout.height) return;
+    const prevKind = this.data.holoScene && this.data.holoScene.kind;
+    const shouldVibrate = !this.data.diagramActive || prevKind !== scene.kind;
+    const now = Date.now();
+    this.lastMeaningfulScene = scene;
+    this.lastHoloSceneJson = nextJson;
+    this.setData({
+      holoScene: scene,
+      diagramActive: true,
+      diagramW: layout.width,
+      diagramH: layout.height,
+      diagramLabels: layout.labels || [],
+      captionExpanded: false
+    }, () => {
+      this.refreshHoloOpen();
+      this.drawHoloDiagram(scene, layout);
+      setTimeout(() => this.centerActiveCaption(), 340);
+      if (shouldVibrate && now - (this.diagramVibrateAt || 0) > 1500) {
+        this.diagramVibrateAt = now;
+        try { wx.vibrateShort({ type: 'light' }); } catch (e) {}
+      }
+    });
+  },
+
+  cancelTemplateAnimation() {
+    this.templateAnimSeq = (this.templateAnimSeq || 0) + 1;
+    if (this.templateAnimTimer) { clearTimeout(this.templateAnimTimer); this.templateAnimTimer = null; }
+    if (this.templateAnimCancel) {
+      try { this.templateAnimCancel(); } catch (e) {}
+      this.templateAnimCancel = null;
+    }
+    return this.templateAnimSeq;
+  },
+
+  animateTemplatePlan(plan, attempt = 0, replay = false) {
+    const seq = this.cancelTemplateAnimation();
+    if (replay) this.templateAnimSeq = seq;
+    if (this.unloaded || !plan) return;
+    this.templateAnimTimer = setTimeout(() => {
+      this.templateAnimTimer = null;
+      if (this.unloaded || !this.data.diagramActive || this.templateAnimSeq !== seq) return;
+      try {
+        const query = wx.createSelectorQuery().in(this);
+        query.select('#holoDiagramCanvas').fields({ node: true, size: true }).exec((res) => {
+          if (this.unloaded || !this.data.diagramActive || this.templateAnimSeq !== seq) return;
+          const canvas = res && res[0] && res[0].node;
+          if (!canvas) {
+            if (attempt < 4) this.animateTemplatePlan(plan, attempt + 1, true);
+            return;
+          }
+          let dpr = 2;
+          try { const win = wx.getWindowInfo ? wx.getWindowInfo() : {}; dpr = win.pixelRatio || 2; } catch (e) {}
+          const ctx = setupCanvas(canvas, plan, dpr);
+          if (!ctx) {
+            if (attempt < 3) this.animateTemplatePlan(plan, attempt + 1, true);
+            return;
+          }
+          const startedAt = Date.now();
+          let lastDrawAt = 0;
+          let rafId = null;
+          this.templateAnimCancel = () => {
+            if (rafId && canvas.cancelAnimationFrame) { try { canvas.cancelAnimationFrame(rafId); } catch (e) {} }
+            else if (rafId) clearTimeout(rafId);
+          };
+          const frame = () => {
+            rafId = null;
+            if (this.unloaded || !this.data.diagramActive || this.templateAnimSeq !== seq) return;
+            const nowTs = Date.now();
+            const elapsed = nowTs - startedAt;
+            const isFinalFrame = elapsed >= plan.duration;
+            if (!lastDrawAt || isFinalFrame || nowTs - lastDrawAt >= 32) {
+              lastDrawAt = nowTs;
+              drawPlan(ctx, plan, Math.min(elapsed, plan.duration));
+            }
+            if (!isFinalFrame) {
+              if (canvas.requestAnimationFrame) rafId = canvas.requestAnimationFrame(frame);
+              else rafId = setTimeout(frame, 34);
+            }
+          };
+          frame();
+        });
+      } catch (e) {
+        if (attempt < 2) this.animateTemplatePlan(plan, attempt + 1, true);
+      }
+    }, attempt ? 120 * attempt : 64);
+  },
+
+  drawHoloDiagram(scene, layout, attempt = 0) {
+    if (this.diagramDrawTimer) clearTimeout(this.diagramDrawTimer);
+    const seq = (this.diagramDrawSeq = (this.diagramDrawSeq || 0) + 1);
+    this.diagramDrawTimer = setTimeout(() => {
+      this.diagramDrawTimer = null;
+      if (this.unloaded || !this.data.diagramActive || this.diagramDrawSeq !== seq) return;
+      try {
+        const query = wx.createSelectorQuery().in(this);
+        query.select('#holoDiagramCanvas').fields({ node: true, size: true }).exec((res) => {
+          if (this.unloaded || !this.data.diagramActive || this.diagramDrawSeq !== seq) return;
+          const canvas = res && res[0] && res[0].node;
+          if (!canvas) {
+            if (attempt < 4) this.drawHoloDiagram(scene, layout, attempt + 1);
+            return;
+          }
+          let dpr = 2;
+          try { const win = wx.getWindowInfo ? wx.getWindowInfo() : {}; dpr = win.pixelRatio || 2; } catch (e) {}
+          const ok = drawDiagram(canvas, layout, dpr);
+          if (!ok && attempt < 2) this.drawHoloDiagram(scene, layout, attempt + 1);
+        });
+      } catch (e) {
+        if (attempt < 2) this.drawHoloDiagram(scene, layout, attempt + 1);
+      }
+    }, attempt ? 120 * attempt : 70);
+  },
+
+  resetHolo() {
+    this.stopHoloTyping();
+    this.currentTemplatePlan = null;
+    this.cancelTemplateAnimation();
+    this.diagramDrawSeq = (this.diagramDrawSeq || 0) + 1;
+    if (this.diagramDrawTimer) { clearTimeout(this.diagramDrawTimer); this.diagramDrawTimer = null; }
+    if (this.captionCenterTimer) { clearTimeout(this.captionCenterTimer); this.captionCenterTimer = null; }
+    if (this.holoCrystalTimer) { clearTimeout(this.holoCrystalTimer); this.holoCrystalTimer = null; }
+    if (this.holoGlitchTimer) { clearTimeout(this.holoGlitchTimer); this.holoGlitchTimer = null; }
+    this.holoCrystallizedTurn = '';
+    this.holoTargetText = '';
+    this.holoTargetSegments = [];
+    this.holoFullClauses = [];
+    this.lastCenteredClauseKey = '';
+    this.lastCenteredAt = 0;
+    this.holoRevealChars = 0;
+    this.holoFinal = false;
+    this.holoTurnId = '';
+    this.holoFlip = false;
+    this.lastHoloSceneJson = '';
+    this.lastHoloSceneAt = 0;
+    this.holoHistory = [];
+    this.lastHoloScrollAt = 0;
+    if (!this.unloaded) {
+      this.setData({
+        holoOpen: false,
+        holoDecoding: false,
+        decodeTail: '',
+        holoGlitch: false,
+        holoCrystals: [],
+        holoScene: emptyHoloScene(),
+        diagramActive: false,
+        diagramLabels: [],
+        diagramW: 0,
+        diagramH: 0,
+        captionExpanded: false
+      });
+    }
+  },
+
+  refreshHoloOpen() {
+    const open = !!(this.inCall || this.data.inCall) && (
+      !!this.holoTargetText || !!this.data.assistantText || !!this.data.userText || !!this.data.diagramActive ||
+      this.data.state === 'speaking' || this.data.state === 'thinking'
+    );
+    if (!!this.data.holoOpen !== open) this.setData({ holoOpen: open });
+  },
+
+  refreshHoloScene(force = false) {
+    const now = Date.now();
+    if (!force && now - (this.lastHoloSceneAt || 0) < 180) return;
+    this.lastHoloSceneAt = now;
+    let scene = buildHoloScene({
+      userText: this.data.userText || '',
+      assistantText: this.holoTargetText || this.data.assistantText || '',
+      concepts: this.data.turnConcepts || [],
+      history: this.holoHistory || [],
+      state: this.data.state || 'idle'
+    });
+    if (this.data.state === 'thinking' && !this.holoTargetText && !scene.nodes.length && this.lastMeaningfulScene) {
+      scene = Object.assign({}, this.lastMeaningfulScene, { kindLabel: '深度推演 · 继承上一视图', inherited: true });
+    }
+    if (scene.nodes && scene.nodes.length) this.lastMeaningfulScene = scene;
+    const serialized = JSON.stringify(scene);
+    if (serialized === this.lastHoloSceneJson) return;
+    this.lastHoloSceneJson = serialized;
+    this.setData({ holoScene: scene });
+  },
+
+  sliceHoloSegments(segments, limit) {
+    let left = limit;
+    const out = [];
+    for (const segment of segments || []) {
+      if (left <= 0) break;
+      const text = String((segment && segment.text) || '');
+      if (!text) continue;
+      if (text.length <= left) {
+        out.push(segment);
+        left -= text.length;
+      } else {
+        out.push(Object.assign({}, segment, {
+          key: String(segment.key || 'seg') + '_p' + left,
+          type: segment.type === 'concept' ? 'text' : segment.type,
+          text: text.slice(0, left)
+        }));
+        left = 0;
+      }
+    }
+    return out;
+  },
+
+  startHoloTyping() {
+    const total = (this.holoTargetText || '').length;
+    if (!total) {
+      this.stopHoloTyping();
+      this.setData({ assistantText: '', assistantSegments: [], assistantClauses: [], holoDecoding: false, decodeTail: '' });
+      return;
+    }
+    if (this.holoRevealChars > total) this.holoRevealChars = total;
+    if (!this.holoTypingTimer) {
+      this.holoTypingTimer = setInterval(() => this.stepHoloTyping(), 160);
+      this.stepHoloTyping();
+    }
+  },
+
+  stepHoloTyping() {
+    const target = this.holoTargetText || '';
+    const total = target.length;
+    if (this.holoRevealChars < total) {
+      const remaining = total - this.holoRevealChars;
+      const step = Math.max(1, Math.min(8, Math.ceil(remaining / 10) + (this.holoFinal ? 2 : 0)));
+      this.holoRevealChars = Math.min(total, this.holoRevealChars + step);
+    }
+    const done = this.holoRevealChars >= total;
+    const visibleSegments = this.sliceHoloSegments(this.holoTargetSegments, this.holoRevealChars);
+    const visibleClauses = splitSegmentsClauses(visibleSegments);
+    const fullClauses = this.holoFullClauses || splitSegmentsClauses(this.holoTargetSegments || []);
+    const clauseLength = (clause) => (clause.segments || []).reduce((sum, seg) => sum + String(seg.text || '').length, 0);
+    let offset = 0;
+    const futureClauses = [];
+    for (const clause of fullClauses) {
+      const len = clauseLength(clause);
+      if (offset >= this.holoRevealChars) {
+        futureClauses.push(Object.assign({}, clause, {
+          id: 'future_' + clause.id,
+          isCurrent: false,
+          isFuture: true,
+          segments: (clause.segments || []).map((seg) => Object.assign({}, seg, {
+            key: 'f_' + seg.key,
+            isFirstSeen: false,
+            sparkDelayMs: 0
+          }))
+        }));
+      }
+      offset += len;
+    }
+    const clauses = visibleClauses.concat(futureClauses);
+    if (futureClauses.length && clauses.length) {
+      for (const clause of clauses) if (!clause.isFuture) clause.isCurrent = false;
+      const lastVisibleIndex = visibleClauses.length - 1;
+      if (lastVisibleIndex >= 0) clauses[lastVisibleIndex].isCurrent = true;
+    }
+    const clauseKey = visibleClauses.length + ':' + clauses.length + ':' + (done ? 1 : 0);
+    const next = {
+      assistantText: target.slice(0, this.holoRevealChars),
+      assistantClauses: clauses,
+      holoDecoding: !done,
+      decodeTail: done ? '' : holoTail(holoHash(target) + this.holoRevealChars * 131, !(this.holoFlip = !this.holoFlip))
+    };
+    this.setData(next, () => {
+      const nowTs = Date.now();
+      if (done || clauseKey !== this.lastCenteredClauseKey || nowTs - (this.lastCenteredAt || 0) >= 500) {
+        this.lastCenteredClauseKey = clauseKey;
+        this.lastCenteredAt = nowTs;
+        this.centerActiveCaption();
+      }
+    });
+    if (done) this.stopHoloTyping();
+  },
+
+  triggerHoloCrystals(turnId) {
+    if (!turnId || this.holoCrystallizedTurn === turnId) return;
+    this.holoCrystallizedTurn = turnId;
+    const labels = [];
+    for (const c of (this.data.turnConcepts || [])) labels.push(c && (c.term || c.matched));
+    for (const n of ((this.data.holoScene && this.data.holoScene.nodes) || [])) labels.push(n && n.label);
+    const unique = [];
+    for (const label of labels) {
+      const clean = String(label || '').trim().slice(0, 8);
+      if (clean.length >= 2 && !unique.includes(clean)) unique.push(clean);
+      if (unique.length >= 3) break;
+    }
+    if (!unique.length) return;
+    if (this.holoCrystalTimer) clearTimeout(this.holoCrystalTimer);
+    if (this.holoGlitchTimer) clearTimeout(this.holoGlitchTimer);
+    this.setData({
+      holoCrystals: unique.map((label, index) => ({ id: turnId + '_' + index, label, delay: index * 140 })),
+      holoGlitch: true
+    });
+    this.holoGlitchTimer = setTimeout(() => {
+      this.holoGlitchTimer = null;
+      if (!this.unloaded) this.setData({ holoGlitch: false });
+    }, 180);
+    this.holoCrystalTimer = setTimeout(() => {
+      this.holoCrystalTimer = null;
+      if (!this.unloaded) this.setData({ holoCrystals: [] });
+    }, 980);
+  },
+
   applyAssistantMessage(message) {
+    if (message && message.turnId && this.cancelledTurns && this.cancelledTurns.has(message.turnId)) return;
+    const isFinal = !!(message && message.final === true);
+    const now = Date.now();
+    if (!isFinal && now - (this.lastApplyAssistantAt || 0) < 160) {
+      this.pendingAssistantMessage = message;
+      if (!this.applyAssistantTimer) {
+        this.applyAssistantTimer = setTimeout(() => {
+          this.applyAssistantTimer = null;
+          const pending = this.pendingAssistantMessage;
+          this.pendingAssistantMessage = null;
+          if (pending && !this.unloaded) this.applyAssistantMessage(pending);
+        }, 160);
+      }
+      return;
+    }
+    if (isFinal && this.applyAssistantTimer) {
+      clearTimeout(this.applyAssistantTimer);
+      this.applyAssistantTimer = null;
+      this.pendingAssistantMessage = null;
+    }
+    this.lastApplyAssistantAt = now;
     const text = (message && message.text) || '';
     const rawConcepts = Array.isArray(message && message.concepts) ? message.concepts : [];
     const turnConcepts = rawConcepts.filter((item) => item && item.id).map((item) => Object.assign({}, item));
@@ -915,17 +1827,34 @@ Page({
       };
     });
     const showGuide = firstLight && !this.guideDone;
-    const next = {
-      assistantText: text,
-      assistantSegments: rendered,
-      assistantTurnId: message.turnId || ('turn_' + Date.now()),
+    const turnId = message.turnId || ('turn_' + Date.now());
+    if (this.holoTurnId !== turnId) {
+      for (const c of (this.data.turnConcepts || [])) {
+        const term = c && (c.term || c.matched);
+        if (term && !(this.holoHistory || []).includes(term)) {
+          this.holoHistory = (this.holoHistory || []).concat(term).slice(-6);
+        }
+      }
+      this.stopHoloTyping();
+      this.holoTurnId = turnId;
+      this.holoRevealChars = 0;
+      this.holoTargetText = '';
+      this.holoTargetSegments = [];
+      this.lastHoloScrollAt = 0;
+    }
+    this.holoTargetText = text;
+    this.holoTargetSegments = rendered;
+    this.holoFullClauses = splitSegmentsClauses(rendered);
+    this.holoFinal = message.final === true;
+    this.setData({
+      assistantTurnId: turnId,
       turnConcepts,
       showConceptGuide: showGuide,
       userPartial: false
-    };
-    const scrollTop = this.scrollCaptionNext();
-    if (scrollTop !== null) next.captionScrollTop = scrollTop;
-    this.setData(next);
+    }, () => {
+      this.refreshHoloOpen();
+      this.startHoloTyping();
+    });
     if (firstLight) {
       try { wx.vibrateShort({ type: 'light' }); } catch (e) {}
     }
@@ -992,12 +1921,15 @@ Page({
     if (viewedId) {
       const viewed = this.viewedConceptIds || (this.viewedConceptIds = new Set());
       viewed.add(viewedId);
-      const segments = (this.data.assistantSegments || []).map((item) => (
-        item && item.type === 'concept' && item.id === viewedId
-          ? Object.assign({}, item, { isViewed: true })
-          : item
+      this.holoTargetSegments = (this.holoTargetSegments || []).map((item) => (
+        item && item.id === viewedId ? Object.assign({}, item, { isViewed: true }) : item
       ));
-      this.setData({ assistantSegments: segments });
+      const clauses = (this.data.assistantClauses || []).map((clause) => Object.assign({}, clause, {
+        segments: (clause.segments || []).map((seg) => (
+          seg && seg.id === viewedId ? Object.assign({}, seg, { isViewed: true }) : seg
+        ))
+      }));
+      this.setData({ assistantClauses: clauses });
     }
     this.setData({ conceptSheetVisible: false });
     if (this.sheetOpenTimer) { clearTimeout(this.sheetOpenTimer); this.sheetOpenTimer = null; }
@@ -1019,11 +1951,53 @@ Page({
     if (!concept) return;
     const text = concept.term + '：' + (concept.definition || '')
       + (concept.analogy ? '\n打个比方：' + concept.analogy : '')
-      + '\n来源：' + (concept.sourceLabel || 'AI 私塾标准术语库 · 已校对');
+      + '\n来源：' + (concept.sourceLabel || '示例术语库 · 已校对');
     this.tapFeedback();
     wx.setClipboardData({
       data: text,
       success: () => wx.showToast({ title: '概念笔记已复制', icon: 'none' })
+    });
+  },
+
+  centerActiveCaption() {
+    if (this.unloaded || !this.inCall) return;
+    if (Date.now() < (this.captionPauseUntil || 0)) return;
+    if (this.captionCenterTimer) return;
+    this.captionCenterTimer = setTimeout(() => {
+      this.captionCenterTimer = null;
+      if (this.unloaded || Date.now() < (this.captionPauseUntil || 0)) return;
+      try {
+        const query = wx.createSelectorQuery().in(this);
+        query.select('.caption-scroll').boundingClientRect();
+        query.select('.caption-scroll').scrollOffset();
+        query.select('#captionActiveClause').boundingClientRect();
+        query.select('.holo-caption-mask').boundingClientRect();
+        query.exec((res) => {
+          const sc = res && res[0], off = res && res[1], ac = res && res[2], mask = res && res[3];
+          if (mask && mask.height) {
+            const pad = Math.max(120, Math.round(mask.height / 2) + 24);
+            if (Math.abs(pad - (this.data.captionPad || 140)) > 4) {
+              this.setData({ captionPad: pad }, () => setTimeout(() => this.centerActiveCaption(), 90));
+              return;
+            }
+          }
+          if (!sc || !ac || !sc.height) return;
+          const delta = (ac.top - sc.top) - ((sc.height - ac.height) / 2);
+          const next = Math.max(0, Math.round((off && off.scrollTop || 0) + delta));
+          if (Math.abs(next - ((off && off.scrollTop) || 0)) >= 2) this.setData({ captionScrollTop: next });
+        });
+      } catch (e) {}
+    }, 100);
+  },
+
+  toggleCaptionSize() {
+    this.tapFeedback();
+    const next = !this.data.captionExpanded;
+    this.setData({ captionExpanded: next }, () => {
+      if (!next && this.currentTemplatePlan) {
+        this.animateTemplatePlan(this.currentTemplatePlan, 0, true);
+        setTimeout(() => this.centerActiveCaption(), 180);
+      }
     });
   },
 
@@ -1039,9 +2013,14 @@ Page({
     const next = {};
     if (field === 'userText' && typeof partial === 'boolean') next.userPartial = partial;
     next[field] = text;
-    const scrollTop = this.scrollCaptionNext();
-    if (scrollTop !== null) next.captionScrollTop = scrollTop;
-    this.setData(next);
+    if (field === 'userText') next.captionScrollTop = Math.max(0, (this.data.captionPad || 140) - 36);
+    else {
+      const scrollTop = this.scrollCaptionNext();
+      if (scrollTop !== null) next.captionScrollTop = scrollTop;
+    }
+    this.setData(next, () => {
+      this.refreshHoloOpen();
+    });
   },
 
   appendAndSend(bytes) {
@@ -1060,20 +2039,33 @@ Page({
   },
 
   playPcm(arrayBuffer) {
-    if (!this.audioCtx) return;
+    if (!this.audioCtx || this.playbackBlocked) return;
     try {
+      if (this.audioCtx.state === 'suspended' && typeof this.audioCtx.resume === 'function') {
+        try { this.audioCtx.resume(); } catch (e) {}
+      }
       this.updateOrbEnergy(arrayBuffer);
       const view = new DataView(arrayBuffer);
       const samples = Math.floor(view.byteLength / 2);
       if (!samples) return;
+      const now = this.audioCtx.currentTime || 0;
+      let startAt = this.nextPlayTime || 0;
+      const isFresh = !startAt || startAt < now + AUDIO_MIN_MARGIN;
+      if (isFresh) {
+        const lead = startAt ? AUDIO_UNDERRUN_LEAD : AUDIO_JITTER_LEAD;
+        startAt = now + lead;
+        this.audioRecoveryCount = (this.audioRecoveryCount || 0) + 1;
+      }
       const buffer = this.audioCtx.createBuffer(1, samples, 24000);
       const channel = buffer.getChannelData(0);
       for (let i = 0; i < samples; i++) channel[i] = view.getInt16(i * 2, true) / 32768;
+      if (isFresh) {
+        const fade = Math.min(72, samples);
+        for (let i = 0; i < fade; i++) channel[i] *= i / fade;
+      }
       const source = this.audioCtx.createBufferSource();
       source.buffer = buffer;
       source.connect(this.audioCtx.destination);
-      const now = this.audioCtx.currentTime || 0;
-      const startAt = Math.max(now + 0.08, this.nextPlayTime || 0);
       source.start(startAt);
       this.nextPlayTime = startAt + buffer.duration;
       this.activeSources.push(source);
@@ -1120,6 +2112,13 @@ Page({
   interrupt() {
     if (!this.data.inCall) return;
     this.tapFeedback();
+    this.playbackBlocked = true;
+    const cancelled = this.data.speakingTurnId || this.data.assistantTurnId;
+    if (cancelled && this.cancelledTurns) this.cancelledTurns.add(cancelled);
+    if (this.applyAssistantTimer) { clearTimeout(this.applyAssistantTimer); this.applyAssistantTimer = null; }
+    this.pendingAssistantMessage = null;
+    this.stopHoloTyping();
+    this.cancelTemplateAnimation();
     this.sendJson({ type: 'interrupt' });
     this.stopPlayback();
     this.setCallState('listening', '好，你说。');
@@ -1132,9 +2131,21 @@ Page({
   },
 
   cleanupMedia() {
+    this.reconnecting = false;
+    this.reconnectAttempts = 0;
+    this.reconnectInFlight = false;
+    this.reconnectRunner = null;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    this.stopHeartbeat();
+    this.dialToneBuffer = null;
+    if (this.applyAssistantTimer) { clearTimeout(this.applyAssistantTimer); this.applyAssistantTimer = null; }
+    this.pendingAssistantMessage = null;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     this.stopDialTone();
     this.stopPlayback();
     this.recorderActive = false;
+    this.recorderRestarting = false;
+    this.lastRecorderFrameAt = 0;
     if (this.recorder) {
       try { this.recorder.stop(); } catch (e) {}
     }
@@ -1145,6 +2156,17 @@ Page({
     this.pending = new Uint8Array(0);
     this.audioTurnId = null;
     this.audioEndedTurnId = null;
+    this.stopHoloTyping();
+    this.currentTemplatePlan = null;
+    this.cancelTemplateAnimation();
+    this.diagramDrawSeq = (this.diagramDrawSeq || 0) + 1;
+    if (this.diagramDrawTimer) { clearTimeout(this.diagramDrawTimer); this.diagramDrawTimer = null; }
+    if (this.captionCenterTimer) { clearTimeout(this.captionCenterTimer); this.captionCenterTimer = null; }
+    if (this.holoCrystalTimer) { clearTimeout(this.holoCrystalTimer); this.holoCrystalTimer = null; }
+    if (this.holoGlitchTimer) { clearTimeout(this.holoGlitchTimer); this.holoGlitchTimer = null; }
+    this.holoTargetText = '';
+    this.holoTargetSegments = [];
+    this.holoRevealChars = 0;
   },
 
   cleanup() {
@@ -1167,7 +2189,7 @@ Page({
       : reason === 'recorder_error' ? '录音出现异常，请重新开始。'
         : (reason || '通话已结束');
     if (this.interruptFlashTimer) { clearTimeout(this.interruptFlashTimer); this.interruptFlashTimer = null; }
-    this.setData({ inCall: false, ended: true, starting: false, muted: false, errorText: '', interruptedFlash: false, userPartial: false, speakingTurnId: '' });
+    this.setData({ inCall: false, ended: true, starting: false, muted: false, errorText: '', interruptedFlash: false, userPartial: false, speakingTurnId: '', holoOpen: false, holoDecoding: false, decodeTail: '' });
     this.setCallState('ended', reasonText);
     setTimeout(() => { this.stopping = false; }, 300);
   }

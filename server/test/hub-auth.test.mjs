@@ -20,12 +20,12 @@ function req(cookie) {
 test('loopback detection and loopback access code bypass', async () => {
   assert.equal(isLoopbackIp('127.0.0.1'), true);
   assert.equal(isLoopbackIp('::1'), true);
-  assert.equal(isLoopbackIp('203.0.113.10'), false);
+  assert.equal(isLoopbackIp('47.76.173.254'), false);
   const hub = createHubAuth(baseConfig, { fetchImpl: async () => { throw new Error('should not call hub'); } });
   const ok = await hub.authenticate({ req: req(), body: { code: 'ABCD1234' }, ip: '127.0.0.1' });
   assert.equal(ok.ok, true);
   assert.equal(ok.local, true);
-  const denied = await hub.authenticate({ req: req(), body: { code: 'ABCD1234' }, ip: '203.0.113.10' });
+  const denied = await hub.authenticate({ req: req(), body: { code: 'ABCD1234' }, ip: '47.76.173.254' });
   assert.equal(denied.ok, false);
   assert.equal(denied.status, 401);
   assert.equal(denied.error, 'learning_login_required');
