@@ -40,6 +40,7 @@
     visualBackBtn: document.getElementById('visualBackBtn'),
     execToggle: document.getElementById('execToggle'),
     execBrief: document.getElementById('execBrief'),
+    execPeek: document.getElementById('execPeek'),
     execBody: document.getElementById('execBody'),
     execMini: document.getElementById('execMini'),
     execCopy: document.getElementById('execCopy'),
@@ -99,7 +100,7 @@
     camera: { scale: 1, tx: 0, ty: 0 }, cameraTouched: false,
     pointers: new Map(), pinch: null, drag: null,
     leftCollapsed: false, reactor: null, reactorStopped: false, updatedTimer: null,
-    executive: null, execUserTouched: false, execAutoTimer: null, execCopyTimer: null,
+    executive: null, execUserTouched: false, execAutoTimer: null, execCloseTimer: null, execCopyTimer: null,
     flashTimer: null, guideTimer: null, guideShown: false, copyTimer: null,
     seenConcepts: new Set(), viewedConcepts: new Set(), conceptMeta: {},
     turn: {
@@ -933,17 +934,43 @@
   function setExecOpen(open) {
     if (!els.execBrief || !els.execToggle) return;
     if (open && !app.executive) return;
-    els.execBrief.classList.toggle('is-open', !!open);
-    els.execToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (els.execChevron) els.execChevron.textContent = open ? '收起' : '展开';
+    if (app.execCloseTimer) { clearTimeout(app.execCloseTimer); app.execCloseTimer = null; }
+    els.execBrief.classList.remove('is-sliding-up');
+    if (open) {
+      if (els.execPeek) els.execPeek.hidden = true;
+      els.execBrief.hidden = false;
+      els.execToggle.setAttribute('aria-expanded', 'true');
+      if (els.execChevron) els.execChevron.textContent = '收起';
+      els.execBrief.classList.remove('is-open');
+      void els.execBrief.offsetWidth;
+      els.execBrief.classList.add('is-open');
+      return;
+    }
+    els.execToggle.setAttribute('aria-expanded', 'false');
+    if (els.execChevron) els.execChevron.textContent = '展开';
+    if (els.execBrief.hidden) {
+      if (els.execPeek && app.executive) els.execPeek.hidden = false;
+      return;
+    }
+    els.execBrief.classList.remove('is-open');
+    els.execBrief.classList.add('is-sliding-up');
+    if (els.execPeek) els.execPeek.hidden = true;
+    app.execCloseTimer = setTimeout(() => {
+      app.execCloseTimer = null;
+      els.execBrief.hidden = true;
+      els.execBrief.classList.remove('is-sliding-up');
+      if (els.execPeek && app.executive) els.execPeek.hidden = false;
+    }, 420);
   }
 
   function clearExecutive() {
     app.executive = null;
     if (app.execAutoTimer) { clearTimeout(app.execAutoTimer); app.execAutoTimer = null; }
+    if (app.execCloseTimer) { clearTimeout(app.execCloseTimer); app.execCloseTimer = null; }
+    if (els.execPeek) els.execPeek.hidden = true;
     if (els.execBrief) {
       els.execBrief.hidden = true;
-      els.execBrief.classList.remove('is-open');
+      els.execBrief.classList.remove('is-open', 'is-sliding-up');
     }
     if (els.execToggle) els.execToggle.setAttribute('aria-expanded', 'false');
     if (els.execChevron) els.execChevron.textContent = '展开';
@@ -1058,15 +1085,13 @@
     if (els.execCopy) els.execCopy.textContent = '复制摘要';
     if (!app.execUserTouched) {
       if (app.execAutoTimer) { clearTimeout(app.execAutoTimer); app.execAutoTimer = null; }
-      if (window.innerWidth > 900) {
-        setExecOpen(true);
-        app.execAutoTimer = setTimeout(() => {
-          app.execAutoTimer = null;
-          if (!app.execUserTouched && els.execBrief && els.execBrief.classList.contains('is-open')) setExecOpen(false);
-        }, 6200);
-      } else {
-        setExecOpen(false);
-      }
+      setExecOpen(true);
+      app.execAutoTimer = setTimeout(() => {
+        app.execAutoTimer = null;
+        if (!app.execUserTouched && els.execBrief && els.execBrief.classList.contains('is-open')) setExecOpen(false);
+      }, 6200);
+    } else if (els.execBrief && els.execBrief.hidden) {
+      if (els.execPeek) els.execPeek.hidden = false;
     }
   }
 
@@ -1772,7 +1797,14 @@
       if (!app.executive) return;
       app.execUserTouched = true;
       if (app.execAutoTimer) { clearTimeout(app.execAutoTimer); app.execAutoTimer = null; }
-      setExecOpen(!els.execBrief.classList.contains('is-open'));
+      const isOpen = !els.execBrief.hidden && els.execBrief.classList.contains('is-open');
+      setExecOpen(!isOpen);
+    });
+    if (els.execPeek) els.execPeek.addEventListener('click', () => {
+      if (!app.executive) return;
+      app.execUserTouched = true;
+      if (app.execAutoTimer) { clearTimeout(app.execAutoTimer); app.execAutoTimer = null; }
+      setExecOpen(true);
     });
     if (els.execCopy) els.execCopy.addEventListener('click', copyExecutive);
     if (els.execBrief) {

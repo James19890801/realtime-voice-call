@@ -354,3 +354,57 @@ test('fallback never fabricates placeholder content', async () => {
   const scene = await planner({ question: '帮我画个流程图', answer: '嗯嗯好的。', explicitDraw: true });
   assert.equal(scene, null);
 });
+
+test('intent classification picks the right chart family and forbids flow for strategy', async () => {
+  const { classifyVisualIntent, intentAllowsTemplate } = await import('../src/visual-planner.mjs');
+  const cases = [
+    { q: '老板怎么推广AI？我想听听顶层设计', id: 'strategy', expect: ['strategy_house', 'bsc_strategy_map', 'cycle_flywheel6', 'product_roadmap'], forbid: ['flow_h4', 'flow_snake6', 'flow_swimlane6', 'swimlane_role'] },
+    { q: '帮我画一个客户投诉处理流程，客服和主管要交接', id: 'process', expect: ['swimlane_role', 'swimlane_agent', 'service_blueprint', 'flow_h4'], forbid: [] },
+    { q: '团队里张三和李四的画像、AI成熟度怎么样', id: 'persona', expect: ['persona_maturity_map'], forbid: ['flow_h4'] },
+    { q: '画一个系统架构图，分接入层、服务层和数据层', id: 'architecture', expect: ['system_architecture'], forbid: ['flow_h4'] },
+    { q: '用BCG矩阵对比一下这几个业务', id: 'matrix', expect: ['bcg_growth_share'], forbid: ['flow_h4'] },
+    { q: '画一下客户从了解到复购的用户旅程图', id: 'journey', expect: ['user_journey_map'], forbid: ['flow_h4'] }
+  ];
+  for (const c of cases) {
+    const intent = classifyVisualIntent(c.q, '');
+    assert.equal(intent.id, c.id, c.q);
+    const cands = shortlistTemplates(c.q, '一些背景说明内容，用于候选排序。', '', '', { intent });
+    assert.ok(cands.length > 0, c.q);
+    assert.ok(c.expect.some(id => cands.some(t => t.id === id)), `expected candidate for ${c.q}: ${c.expect}`);
+    for (const id of c.forbid) assert.ok(!cands.some(t => t.id === id), `forbidden candidate ${id} for ${c.q}`);
+    assert.equal(intentAllowsTemplate(intent, c.expect[0]), true, `${c.expect[0]} should be allowed`);
+    if (c.forbid.length) assert.equal(intentAllowsTemplate(intent, c.forbid[0]), false, `${c.forbid[0]} should be rejected`);
+    const prompt = buildPrompt(cands, { intent });
+    assert.match(prompt, /意图判型/);
+  }
+});
+
+test('strategy question is rejected if model mistakenly returns a flow chart', async () => {
+  const wrongFlow = {
+    action: 'new_topic', template: 'flow_h4', title: '老板推广AI的四步流程', kindLabel: '流程图',
+    items: [{ label: '战略共识' }, { label: '场景试点' }, { label: '标杆复制' }, { label: '机制保障' }]
+  };
+  const planner = createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(wrongFlow) });
+  const scene = await planner({
+    question: '老板怎么推广AI？这是一个顶层设计问题。',
+    answer: '先统一战略共识，再选高频场景试点，做出标杆复制，最后用组织机制和培训保障规模化推广。'
+  });
+  assert.ok(scene);
+  assert.notEqual(scene.kind, 'flow');
+  assert.ok(!/^flow_/.test(scene.template || ''));
+});
+
+test('real process question can still use flow or swimlane', async () => {
+  const content = {
+    action: 'new_topic', template: 'flow_h4', title: '投诉处理流程', kindLabel: '流程步骤',
+    items: [{ label: '登记受理' }, { label: '分级处理' }, { label: '人工复核' }, { label: '回访归档' }]
+  };
+  const planner = createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(content) });
+  const scene = await planner({
+    question: '帮我画一个客户投诉处理流程的步骤图。',
+    answer: '客户投诉处理步骤是登记受理、分级处理、人工复核和回访归档。',
+    explicitDraw: true
+  });
+  assert.equal(scene.kind, 'flow');
+  assert.equal(scene.template, 'flow_h4');
+});

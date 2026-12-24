@@ -1,0 +1,420 @@
+[
+  {
+    "id": "c01",
+    "question": "老板想在公司把AI推广起来，但中层推不动、一线员工又怕被替代，应该怎么破局？",
+    "answer": "建议用战略屋统筹推进：顶层明确降本增效与能力升级双目标，避免把AI说成裁员工具；中间立四根支柱——一把手挂帅树标杆、按业务痛点分层试点、绩效激励与AI使用挂钩、分级培训配安全红线；底座夯实数据资产与开放试错文化，让中层有抓手、员工看得到个人增益。",
+    "expectedIntent": "strategy",
+    "expectedTemplates": [
+      "strategy_house",
+      "bsc_strategy_map",
+      "mckinsey_7s",
+      "cycle_flywheel6"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "swimlane_agent"
+    ]
+  },
+  {
+    "id": "c02",
+    "question": "我们集团准备做AI转型的顶层设计，怎么把战略目标、业务场景、组织机制和技术底座串到一起？",
+    "answer": "顶层设计适合分四层自上而下联动：财务与增长层锚定降本、提效与新收入目标；客户层聚焦响应速度与个性化体验升级；内部运营层选取研发、营销、客服等高价值场景重构；底层由AI人才体系、数据治理与算力模型底座共同支撑，形成清晰的因果传导与战略对齐。",
+    "expectedIntent": "strategy",
+    "expectedTemplates": [
+      "bsc_strategy_map",
+      "strategy_house",
+      "mckinsey_7s",
+      "enterprise_architecture_4a"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "time_gantt*"
+    ]
+  },
+  {
+    "id": "c03",
+    "question": "企业搞AI变革最怕搞成一阵风，怎么设计一套能持续滚雪球推进的长期机制？",
+    "answer": "关键是把变革做成六步咬合的增长飞轮：先从高频痛点切入做小切口试点，快速跑出可量化ROI；再把沉淀的数据与提示词回流优化模型，形成标杆案例向相邻部门复制；同时把提效成果兑现到团队激励，进一步激发员工共创新场景，让AI变革从行政推动转为自我驱动。",
+    "expectedIntent": "strategy",
+    "expectedTemplates": [
+      "cycle_flywheel6",
+      "cycle_flywheel5",
+      "strategy_house",
+      "bsc_strategy_map"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "swimlane_agent"
+    ]
+  },
+  {
+    "id": "c04",
+    "question": "我们是传统制造企业，AI落地路径未来一年怎么规划，分几个阶段推进比较稳妥？",
+    "answer": "建议按四个季度分阶段落地：Q1完成核心业务盘点、数据摸底与通用办公AI试点；Q2聚焦质检与设备预测性维护打造2个高ROI标杆；Q3搭建企业知识库与Agent平台，将验证过的场景推广到多厂区；Q4把AI能力嵌入产销协同与经营决策，实现规模化价值闭环。",
+    "expectedIntent": "roadmap",
+    "expectedTemplates": [
+      "product_roadmap",
+      "time_roadmap4",
+      "time_roadmap3",
+      "strategy_house"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "swimlane_agent"
+    ]
+  },
+  {
+    "id": "c05",
+    "question": "如果我们把原来的软件外包升级成AI订阅制产品，整个商业模式应该怎么重构？",
+    "answer": "可以从九个模块重构商业模式：客户细分由单一项目甲方转向垂直行业腰部企业；价值主张从卖人天变为卖自动化业务结果；渠道增加线上自助试用与伙伴分销；核心资源沉淀行业知识库与垂直Agent；收入转向基础订阅加按量计费，成本重心从人力外包转向算力与研发迭代。",
+    "expectedIntent": "strategy",
+    "expectedTemplates": [
+      "business_model_canvas",
+      "lean_canvas",
+      "value_proposition_canvas",
+      "strategy_house"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "metrics_*"
+    ]
+  },
+  {
+    "id": "c06",
+    "question": "大客户定制合同审批和交付老是扯皮，销售、法务、财务和交付四个部门的交接流程怎么理顺？",
+    "answer": "按销售、法务、财务、交付四条职责泳道明确节点与交接标准：销售负责提报需求单与商务条件；法务审核条款风险并出具修改意见；财务核算毛利率与回款账期后确认用印；交付团队接单启动立项并同步里程碑回执，每一步设定24小时处理时限，彻底消除跨部门推诿。",
+    "expectedIntent": "process",
+    "expectedTemplates": [
+      "swimlane_role",
+      "flow_swimlane4",
+      "flow_swimlane6",
+      "service_blueprint"
+    ],
+    "forbiddenTemplates": [
+      "strategy_house",
+      "bsc_strategy_map",
+      "swot_matrix",
+      "persona_maturity_map"
+    ]
+  },
+  {
+    "id": "c07",
+    "question": "售后工单想引入人机协同，用户、分诊Agent、执行Agent和人工专家之间具体怎么流转？",
+    "answer": "划分用户、分诊Agent、执行Agent、人工专家四条协同泳道：用户提交问题后，分诊Agent自动识别意图并检索订单与知识库；标准退换货交由执行Agent调用ERP接口自动办结并通知用户；遇到高金额争议或情绪升级，立即连同上下文摘要转交人工专家兜底处理并沉淀新规则。",
+    "expectedIntent": "process",
+    "expectedTemplates": [
+      "swimlane_agent",
+      "swimlane_role",
+      "flow_swimlane4",
+      "flow_branch4"
+    ],
+    "forbiddenTemplates": [
+      "strategy_house",
+      "bcg_growth_share",
+      "business_model_canvas",
+      "north_star_metrics"
+    ]
+  },
+  {
+    "id": "c08",
+    "question": "新员工入职第一周的IT账号和设备开通标准SOP有哪些步骤？如果高敏权限被驳回怎么走？",
+    "answer": "标准SOP共五步：先由HR在系统触发入职单，再由直属主管勾选岗位权限包；进入权限审批节点，若高敏权限被驳回则退回主管调整范围后重提，审批通过后IT同步完成电脑出库、邮箱与系统账号开通，最后由新员工现场签收并完成首次登录校验闭环。",
+    "expectedIntent": "process",
+    "expectedTemplates": [
+      "flow_branch4",
+      "flow_h5",
+      "flow_snake5",
+      "sipoc"
+    ],
+    "forbiddenTemplates": [
+      "strategy_house",
+      "swot_matrix",
+      "persona_maturity_map",
+      "aarrr_funnel"
+    ]
+  },
+  {
+    "id": "c09",
+    "question": "我们公司三百多人，不同岗位和年龄对AI接受度差异很大，帮我做个人群画像和成熟度分层。",
+    "answer": "按AI认知与应用深度分为四类人群画像：L4先锋极客型约占10%，能自建工作流与Agent；L3实用提效型占30%，日常高频用AI写方案做表；L2观望尝试型占40%，知道有用但缺场景模板；L1保守焦虑型占20%，担心岗位替代且习惯旧流程，需用零门槛案例手把手破冰。",
+    "expectedIntent": "persona",
+    "expectedTemplates": [
+      "persona_maturity_map",
+      "matrix_grid2x3",
+      "matrix_quad"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "system_architecture"
+    ]
+  },
+  {
+    "id": "c10",
+    "question": "我们要搭一个企业级AI Agent平台，包含大模型网关、RAG知识库、工具调用和安全护栏，架构怎么分层？",
+    "answer": "平台分五层架构：接入层统一承接企微、钉钉与Web对话入口；编排层实现任务规划、短期与长期记忆及多Agent调度；能力层提供RAG混合检索与MCP业务工具调用；模型网关层负责多模型路由、降级与限流计费；底座由权限鉴权、敏感词护栏和全链路审计日志保障安全。",
+    "expectedIntent": "architecture",
+    "expectedTemplates": [
+      "ai_agent_architecture",
+      "rag_pipeline",
+      "system_architecture",
+      "arch_layers5"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "strategy_house"
+    ]
+  },
+  {
+    "id": "c11",
+    "question": "集团各子公司系统数据烟囱太严重，想建一套能支撑AI分析的统一数据架构，从采集到服务怎么设计？",
+    "answer": "统一数据架构分四层构建：采集层通过实时流与批量同步接入ERP、CRM和物联网数据；湖仓存储计算层按贴源、明细、汇总、应用分层加工并配套向量库；治理层贯穿主数据标准、质量监控、血缘追踪与分级脱敏；服务层以统一指标API和语义检索接口赋能BI看板与AI助手。",
+    "expectedIntent": "architecture",
+    "expectedTemplates": [
+      "data_architecture",
+      "arch_layers4",
+      "arch_pipeline4",
+      "enterprise_architecture_4a"
+    ],
+    "forbiddenTemplates": [
+      "flow_swimlane*",
+      "swimlane_role",
+      "swot_matrix",
+      "user_journey_map"
+    ]
+  },
+  {
+    "id": "c12",
+    "question": "帮我按业务、应用、数据、技术四层，把咱们新零售中台的整体企业架构和核心模块关系梳理清楚。",
+    "answer": "按4A企业架构自上而下承接：业务架构定义全域获客、履约交付、会员运营与供应链四大能力域；应用架构拆分为前端触点与订单、商品、库存、营销四大中台；数据架构统一商品主数据与全域用户画像；技术架构依托云原生微服务、消息队列与高可用网关支撑大促弹性扩容。",
+    "expectedIntent": "architecture",
+    "expectedTemplates": [
+      "enterprise_architecture_4a",
+      "product_architecture",
+      "system_architecture",
+      "arch_layers4"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "aarrr_funnel",
+      "pdca_cycle"
+    ]
+  },
+  {
+    "id": "c13",
+    "question": "我们SaaS产品免费试用的人不少，但最终付费转化率只有3%，按增长漏斗怎么定位流失点？",
+    "answer": "用AARRR五层漏斗逐级诊断：获客阶段核查线索来源与目标客群匹配度；激活阶段看注册24小时内完成首个核心任务的比例；留存阶段追踪次周回访与团队协作人数；变现阶段分析试用第7天到期的付费墙体验与权益梯度；推荐阶段评估老客户邀请裂变机制是否跑通。",
+    "expectedIntent": "metrics",
+    "expectedTemplates": [
+      "aarrr_funnel",
+      "metrics_funnel",
+      "pyramid_funnel5"
+    ],
+    "forbiddenTemplates": [
+      "flow_swimlane*",
+      "swimlane_role",
+      "system_architecture",
+      "strategy_house"
+    ]
+  },
+  {
+    "id": "c14",
+    "question": "我们做AI办公助手，怎么定一个北极星指标，再拆成产品、增长和运营团队能背的驱动指标？",
+    "answer": "建议以“周有效AI采纳任务数”作为北极星指标，向下拆解为四个关键驱动因子：广度看周活跃企业与成员覆盖率；深度看单次生成直接采纳率与平均调用场景数；频次看人均每周使用天数；留存看连续四周稳定使用团队占比，分别映射到拉新、模型效果与场景运营团队。",
+    "expectedIntent": "metrics",
+    "expectedTemplates": [
+      "north_star_metrics",
+      "metrics_kpi4",
+      "tree_root4"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "user_journey_map"
+    ]
+  },
+  {
+    "id": "c15",
+    "question": "业务部门提了十几个AI需求，人力和预算有限，怎么按价值和难度排个清晰的优先级矩阵？",
+    "answer": "以商业价值为纵轴、实施难度为横轴构建四象限矩阵：高价值低难度归入速赢区，如智能客服与会议纪要，立刻立项出成绩；高价值高难度归入战略攻坚区，如供应链智能排产，分期投入；低价值低难度鼓励员工用现成工具自助做；低价值高难度果断暂缓避免消耗资源。",
+    "expectedIntent": "matrix",
+    "expectedTemplates": [
+      "matrix_impact",
+      "matrix_quad_axes",
+      "bcg_growth_share",
+      "matrix_eisenhower"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "time_gantt*"
+    ]
+  },
+  {
+    "id": "c16",
+    "question": "企业接入大模型，公有云API、私有化部署开源模型、混合云架构这三种方案，帮我横向对比一下。",
+    "answer": "从数据合规、初期投入、模型上限与运维复杂度四维度对比：公有云API上线最快、模型能力最强且按量付费，但受涉密数据出域限制；私有化部署数据完全可控，但显卡采购与调优门槛高；混合架构按数据密级分流，通用任务走公有云、核心数据走内网，综合性价比最高。",
+    "expectedIntent": "comparison",
+    "expectedTemplates": [
+      "compare_table3",
+      "compare_options3",
+      "compare_cols3",
+      "compare_proscons"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "cycle_*",
+      "aarrr_funnel"
+    ]
+  },
+  {
+    "id": "c17",
+    "question": "客户从看到我们产品宣传、预约演示、试用上线到续费增购，整个用户旅程里的体验断点和痛点在哪？",
+    "answer": "按认知、评估、试用、上线、续费五个阶段还原用户旅程，叠加触点与情绪曲线：客户在演示环节期待值最高，但进入试用期因账号开通慢、历史数据导入繁琐出现明显情绪低谷；上线后缺少价值周报导致续费前缺乏汇报依据，对应补齐一键沙箱试用与自动ROI看板。",
+    "expectedIntent": "journey",
+    "expectedTemplates": [
+      "user_journey_map",
+      "service_blueprint",
+      "time_h5"
+    ],
+    "forbiddenTemplates": [
+      "swot_matrix",
+      "system_architecture",
+      "bcg_growth_share",
+      "tree_fishbone6"
+    ]
+  },
+  {
+    "id": "c18",
+    "question": "用波特价值链来看，我们消费品公司从采购、制造到营销售后，哪些主活动和支持活动最适合AI赋能？",
+    "answer": "主活动聚焦五环提效：进向物流做AI需求预测补货，生产运营做视觉质检与排程优化，出向物流优化路径调度，市场营销做千人千面内容生成，售后服务上线智能排障；支持活动在采购比价、研发新品配方仿真、人力简历初筛和财务智能审单发力，系统抬升整体利润率。",
+    "expectedIntent": "value",
+    "expectedTemplates": [
+      "porter_value_chain_full",
+      "value_porter5",
+      "value_porter4"
+    ],
+    "forbiddenTemplates": [
+      "flow_swimlane*",
+      "swimlane_role",
+      "aarrr_funnel",
+      "persona_maturity_map"
+    ]
+  },
+  {
+    "id": "c19",
+    "question": "我们定制设备从接单到交付要45天，真正加工才6天，怎么通过价值流分析把中间的等待浪费找出来？",
+    "answer": "先画现状价值流图，逐段量化订单评审、备料采购、装配调试、质检出货的增值工时与停滞时间，暴露出跨部门信息割裂、齐套缺料等待和批量转运堆积占去85%周期；再设计未来态价值流，通过电子看板拉动补料与并行预检，把端到端交付周期从45天压减至18天。",
+    "expectedIntent": "value",
+    "expectedTemplates": [
+      "value_stream_current",
+      "value_stream_future",
+      "eight_wastes"
+    ],
+    "forbiddenTemplates": [
+      "swot_matrix",
+      "strategy_house",
+      "persona_maturity_map",
+      "north_star_metrics"
+    ]
+  },
+  {
+    "id": "c20",
+    "question": "最近两个季度大客户续费率明显下滑，帮我按MECE原则把背后的原因逐层拆解一下。",
+    "answer": "按MECE原则将续费下滑拆为三大互斥维度：一是产品价值侧，拆出核心功能稳定性不足与高频场景覆盖缺口；二是客户成功侧，包括上线培训不充分、活跃度低及关键对接人离职；三是外部商务侧，涵盖竞品低价替代与客户行业预算收缩，逐层下钻即可定位核心根因。",
+    "expectedIntent": "tree",
+    "expectedTemplates": [
+      "issue_tree_mece",
+      "tree_issue5",
+      "tree_fishbone6",
+      "problem_cause6"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "time_roadmap*",
+      "business_model_canvas"
+    ]
+  },
+  {
+    "id": "c21",
+    "question": "车间产线良品率最近波动很大，班组准备用DMAIC或PDCA做一轮精益改善，具体分哪几步执行？",
+    "answer": "建议按DMAIC五阶段闭环推进：Define明确目标是将良率从91%提升到97%；Measure采集各班次与工位基线数据；Analyze用因果分析锁定温控漂移与首件漏检两大主因；Improve固化参数防呆与自动报警；Control建立SPC控制图与日常点检表，防止问题反弹。",
+    "expectedIntent": "lean",
+    "expectedTemplates": [
+      "dmaic_cycle",
+      "pdca_cycle",
+      "a3_problem_solving",
+      "lean_house_tps"
+    ],
+    "forbiddenTemplates": [
+      "strategy_house",
+      "swot_matrix",
+      "user_journey_map",
+      "aarrr_funnel"
+    ]
+  },
+  {
+    "id": "c22",
+    "question": "就接着刚才那张图往下聊，你里面提到的第一批试点部门，一般挑具备什么特征的团队最容易出效果？",
+    "answer": "挑选首批试点部门抓住三个特征即可，不需要重画新结构：第一是业务负责人有意愿、愿意亲自抓复盘；第二是日常存在大量重复文档、客服或数据整理工作，提效体感直观；第三是现有数据相对规范且容错率高，能在四周内拿出可量化的省时数据，方便在全公司做样板宣传。",
+    "expectedIntent": "keep",
+    "expectedTemplates": [
+      "keep"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "tree_org*"
+    ]
+  },
+  {
+    "id": "c23",
+    "question": "哎右边这张图文字太密了看得眼花，而且你别给我乱切换成流程图，保留当前图型把字精简一点就行。",
+    "answer": "明白，保持当前画布的图形结构不变，不切换为流程图或其他模板。我会把每个模块的说明压缩为不超过十个字的短语，去掉冗余修饰词，增大一级标题字号并留出充足留白，同时保留核心支柱与层级对应关系，方便你在语音沟通时一眼扫清重点。",
+    "expectedIntent": "keep",
+    "expectedTemplates": [
+      "keep"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "swimlane_role",
+      "swimlane_agent"
+    ]
+  },
+  {
+    "id": "c24",
+    "question": "行，业务架构和战略先聊到这儿吧，换个轻松话题，周末在家想看部烧脑科幻电影你有推荐吗？",
+    "answer": "好呀，咱们先放下工作轻松一下。如果你喜欢强设定又带点硬核推理的烧脑科幻，推荐三部：《降临》讲语言如何改写时间感知，后劲很足；《星际穿越》兼顾物理奇观与父女情感；如果想看更紧凑的反转，可以看《彗星来的那一夜》，小成本但平行时空逻辑非常严密。",
+    "expectedIntent": "none",
+    "expectedTemplates": [
+      "none"
+    ],
+    "forbiddenTemplates": [
+      "flow_*",
+      "flow_swimlane*",
+      "arch_*",
+      "strategy_house",
+      "enterprise_architecture_4a"
+    ]
+  }
+]
