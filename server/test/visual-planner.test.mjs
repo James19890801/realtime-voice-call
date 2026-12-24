@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVisualPlanner, shortlistTemplates, buildPrompt } from '../src/visual-planner.mjs';
+import { createVisualPlanner, shortlistTemplates, buildPrompt, classifyVisualIntent } from '../src/visual-planner.mjs';
 
 function mockFetch(content) {
   return async () => ({
@@ -407,4 +407,60 @@ test('real process question can still use flow or swimlane', async () => {
   });
   assert.equal(scene.kind, 'flow');
   assert.equal(scene.template, 'flow_h4');
+});
+
+
+test('technical detail questions such as Agent Harness never become Balanced Scorecard', async () => {
+  const questions = [
+    '我们讨论一下 Agent Harness 的治理框架',
+    '帮我讲讲 Agent Harness 的细节',
+    'Agent Harness 有哪些核心机制',
+    '什么是上下文工程和工具调用'
+  ];
+  for (const q of questions) {
+    const intent = classifyVisualIntent(q);
+    assert.equal(intent.id, 'concept');
+    const ids = shortlistTemplates(q, 'Agent Harness 包含循环调度、工具执行、上下文管理、权限沙箱和评测观测。').map(t => t.id);
+    assert.ok(ids.some(id => ['ai_agent_architecture', 'concept_map6', 'mind_right5'].includes(id)));
+    assert.ok(!ids.includes('bsc_strategy_map'));
+    assert.ok(!ids.includes('strategy_house'));
+  }
+
+  const wrongBsc = {
+    template: 'bsc_strategy_map', title: '平衡计分卡战略地图',
+    blocks: { rows: [{ label: '财务', detail: '增长' }, { label: '客户', detail: '满意' }, { label: '内部流程', detail: '效率' }, { label: '学习与成长', detail: '能力' }] }
+  };
+  const planner = createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(wrongBsc) });
+  const rejected = await planner({
+    question: '我们讨论一下 Agent Harness 的治理框架',
+    answer: 'Agent Harness 的治理涉及循环调度、工具权限、上下文管理和评测观测。'
+  });
+  assert.ok(!rejected || rejected.template !== 'bsc_strategy_map');
+  const strategyRejected = await createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(wrongBsc) })({
+    question: '老板想推广AI，治理框架怎么搭',
+    answer: '用战略屋把愿景、支柱和数据底座搭起来。'
+  });
+  assert.ok(!strategyRejected || strategyRejected.template !== 'bsc_strategy_map');
+
+  const archPlanner = createVisualPlanner({
+    config: baseConfig,
+    fetchImpl: mockFetch({
+      action: 'new_topic', template: 'ai_agent_architecture', title: 'Agent Harness 运行闭环', kindLabel: '架构',
+      items: [{ label: '模型调用', detail: '请求与响应处理' }, { label: '工具执行', detail: '外部工具调用' }, { label: '上下文管理', detail: '状态与记忆' }, { label: '权限控制', detail: '访问策略与鉴权' }, { label: '评测', detail: '运行质量评估' }]
+    })
+  });
+  const archScene = await archPlanner({ question: '帮我讲讲 Agent Harness 的细节', answer: 'Agent Harness 把模型调用、工具执行、上下文管理、权限控制和评测串成可观测的运行闭环。' });
+  assert.ok(archScene);
+  assert.equal(archScene.template, 'ai_agent_architecture');
+  assert.ok(archScene.slots.blocks.layers.length >= 5);
+
+  const explicit = createVisualPlanner({
+    config: baseConfig,
+    fetchImpl: mockFetch({
+      template: 'bsc_strategy_map', title: '年度战略地图',
+      blocks: { rows: [{ label: '财务', detail: '营收增长' }, { label: '客户', detail: '满意度' }, { label: '内部流程', detail: '交付效率' }, { label: '学习与成长', detail: 'AI能力' }] }
+    })
+  });
+  const named = await explicit({ question: '帮我用平衡计分卡画年度战略地图', answer: '财务、客户、内部流程、学习与成长四个层面。', explicitDraw: true });
+  assert.ok(named && named.template === 'bsc_strategy_map');
 });

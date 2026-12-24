@@ -390,7 +390,7 @@ test('Live session blocks pre-ready upstream audio and retries voice mismatch on
   session.close('test_done');
 });
 
-test('Live session plans visual only from final answer, keeps diagram across short turns, and clears only when requested', async () => {
+test('Live session plans visual during streaming so diagram appears with speech, keeps diagram across short turns, and clears only when requested', async () => {
   const calls = [];
   const client = new FakeWs();
   let upstream = null;
@@ -420,19 +420,20 @@ test('Live session plans visual only from final answer, keeps diagram across sho
   await started;
   session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
 
-  // Partial streaming text must NOT render intermediate content into the canvas.
+  // Streaming answer text is enough to start planning immediately, so the diagram appears while the answer is still being spoken.
   session.history.push({ role: 'user', content: '讲讲IPD' });
   upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: 'IPD研发管理包含立项评估、方案计划、跨部门并行开发以及试点发布四个核心阶段。' }));
-  await sleep(120);
-  assert.equal(client.json('visual_payload').length, 0);
-  assert.equal(calls.length, 0);
-
-  // Final answer completes -> exactly one diagram planned from the complete answer.
-  session.finalizeAssistant();
   assert.equal(await waitFor(() => client.json('visual_payload').length === 1, 800), true);
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].phase, 'stream');
   assert.equal(client.json('visual_payload')[0].visual.template, 'flow_h4');
   assert.ok(session.currentVisual && session.currentVisual.template === 'flow_h4');
+
+  // Final answer completes -> diagram already sent during speech must not duplicate.
+  session.finalizeAssistant();
+  await sleep(150);
+  assert.equal(client.json('visual_payload').length, 1);
+  assert.equal(calls.length, 1);
 
   // Non-clear kind:none must NOT wipe the displayed diagram
   session.sendVisualPayload('turn_short', { kind: 'none', explicit: true, clear: false });

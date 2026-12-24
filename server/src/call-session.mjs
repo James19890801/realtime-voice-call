@@ -339,9 +339,64 @@ export class VoiceCallSession {
     this.logger(JSON.stringify({ event: 'visual_payload_sent', session: this.sessionId.slice(0, 12), turn: String(turnId || '').slice(0, 12), kind: visual.kind, template: visual.template || undefined, action: visual.action || '', path: Array.isArray(visual.path) ? visual.path.length : 0 }));
   }
 
+  async requestTaskCard(turnId, text) {
+    if (typeof this.config.planTaskCard !== 'function' || this.closed || !text) return;
+    const lastUser = [...this.history].reverse().find(item => item.role === 'user');
+    const q = lastUser?.content || '';
+    try {
+      const card = await this.config.planTaskCard({ question: q, answer: text, toolUsed: true });
+      if (card && !this.closed) {
+        this.sendJson({ type: 'task_card', turnId: turnId || '', card });
+        this.logger(JSON.stringify({ event: 'task_card_sent', session: this.sessionId.slice(0, 12), type: card.type, status: card.status }));
+      }
+    } catch {}
+  }
+
+  maybeStartStreamVisual(turn) {
+    if (!turn || turn.visualStarted || turn.visualSuppressed || this.closed || this.currentTurn?.id !== turn.id) return;
+    if (typeof this.config.planVisual !== 'function') return;
+    const q = String(turn.userText || '').trim();
+    const a = String(turn.assistantText || '').trim();
+    if (!q || !a) return;
+    const now = this.now();
+    if (!turn.firstTextAt) turn.firstTextAt = now;
+    const sinceFirst = now - turn.firstTextAt;
+    const explicitDraw = isExplicitDrawRequest(q);
+    const ready = (explicitDraw && a.length >= 2) || a.length >= 18 || (/[。！？!?]/.test(a) && a.length >= 8) || (sinceFirst >= 700 && a.length >= 6);
+    if (!ready) return;
+    turn.visualStarted = true;
+    const controller = new AbortController();
+    this.visualController = controller;
+    const abort = () => controller.abort();
+    turn.controller.signal.addEventListener('abort', abort, { once: true });
+    const thread = this.history.slice(-6).map(item => (item.role === 'user' ? '用户：' : '小詹：') + item.content).join('\n');
+    this.logger(JSON.stringify({ event: 'cascade_visual_stream_start', session: this.sessionId.slice(0, 12), turn: String(turn.id || '').slice(0, 12), chars: a.length, elapsedMs: sinceFirst }));
+    const promise = Promise.resolve().then(() => this.config.planVisual({
+      question: q, answer: a, thread, currentVisual: this.currentVisual,
+      turnId: turn.id, phase: 'stream', explicitDraw, signal: controller.signal
+    })).then((visual) => {
+      if (this.visualController === controller) this.visualController = null;
+      if (this.closed || turn.cancelled || this.currentTurn?.id !== turn.id) return null;
+      if (!visual || (visual.kind === 'none' && !visual.clear)) return null;
+      turn.visualSent = true;
+      this.sendVisualPayload(turn.id, visual);
+      return visual;
+    }).catch(() => null).finally(() => {
+      if (this.visualController === controller) this.visualController = null;
+    });
+    turn.visualPromise = promise;
+  }
+
   async requestVisual(turnId, text) {
     if (typeof this.config.planVisual !== 'function' || this.closed || !text) return;
     try {
+      const turn = this.currentTurn && this.currentTurn.id === turnId ? this.currentTurn : null;
+      if (turn?.visualSuppressed || turn?.visualSent) return;
+      if (turn?.visualPromise) {
+        await turn.visualPromise;
+        turn.visualPromise = null;
+        if (turn.visualSent || this.closed || turn.cancelled || this.currentTurn?.id !== turnId) return;
+      }
       try { this.visualController?.abort(); } catch {}
       const controller = new AbortController();
       this.visualController = controller;
@@ -767,6 +822,7 @@ export class VoiceCallSession {
         return;
       }
       turn.assistantText = sanitizeForSpeech(fullRaw);
+      this.maybeStartStreamVisual(turn);
       queue.pushText(delta);
     };
     await this.waitProfileContext();
@@ -832,6 +888,7 @@ export class VoiceCallSession {
         lang: turn.lang, final: true, languageName: languageName(turn.lang)
       }));
       this.requestVisual(turn.id, finalText).catch(() => {});
+      this.requestTaskCard(turn.id, finalText).catch(() => {});
       queue.close();
       await consumer;
       return { text: finalText };
@@ -909,7 +966,8 @@ export class VoiceCallSession {
       id: shortId('turn'), startedAt, userText, cancelled: false, interrupted: false,
       controller: new AbortController(), assistantText: '', lang: null, recorded: false,
       audioBytes: 0, firstAudioMs: null, qcaMs: null, audioStarted: false,
-      completed: false, qcaCompleted: false,
+      completed: false, qcaCompleted: false, visualStarted: false, visualSent: false, visualSuppressed: false,
+      firstTextAt: 0, visualPromise: null,
       asrMs: this.lastSpeechStoppedAt ? Math.max(0, startedAt - this.lastSpeechStoppedAt) : null
     };
     this.currentTurn = turn;
@@ -919,8 +977,10 @@ export class VoiceCallSession {
     this.appendHistory('user', userText);
     if (isExplicitClearVisualRequest(userText)) {
       this.clearVisual('explicit');
+      turn.visualSuppressed = true;
     } else if (this.currentVisual && isVisualBackRequest(userText)) {
       this.restoreVisualParent();
+      turn.visualSuppressed = true;
     } else if (this.currentVisual && isVisualTopicSwitch(userText, this.currentVisual)) {
       this.clearVisual('topic_switch');
       this.logger(JSON.stringify({ event: 'cascade_visual_cleared_topic_switch', session: this.sessionId.slice(0, 12) }));

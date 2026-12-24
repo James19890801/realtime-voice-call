@@ -57,6 +57,40 @@ test('normal turn: ASR final -> QCA -> cloned TTS audio -> audio_end', async () 
   session.close('test_done');
 });
 
+test('cascade starts visual planning during streaming answer and sends it while speaking', async () => {
+  let planReq = null;
+  let releasePlan = null;
+  let qcaFinished = false;
+  const { session, ws, asr } = makeSession({
+    config: {
+      planVisual: (req) => {
+        planReq = req;
+        return new Promise((resolve) => { releasePlan = resolve; });
+      }
+    },
+    qcaImpl: async (request) => {
+      request.onText('这是一段比较长的回答内容，');
+      await sleep(20);
+      request.onText('用来测试边讲边画图的同步节奏。');
+      await sleep(400);
+      qcaFinished = true;
+      return { text: '这是一段比较长的回答内容，用来测试边讲边画图的同步节奏。' };
+    }
+  });
+  await session.start();
+  asr.emit('final', { text: '帮我画一下流程' });
+  assert.equal(await waitFor(() => Boolean(planReq), 500), true);
+  assert.equal(planReq.phase, 'stream');
+  assert.equal(qcaFinished, false);
+  releasePlan({ kind: 'flow', kindLabel: '流程', title: '同步测试', template: 'flow_h4', slots: { title: '同步测试', items: [] } });
+  assert.equal(await waitFor(() => ws.json('visual_payload').length === 1, 500), true);
+  assert.equal(qcaFinished, false);
+  assert.equal(await waitFor(() => ws.json('audio_end').length === 1, 1500), true);
+  await sleep(120);
+  assert.equal(ws.json('visual_payload').length, 1);
+  session.close('test_done');
+});
+
 test('verified profile context is prefetched, awaited and injected into QCA', async () => {
   let loaderCalls = 0;
   let loadedProfile = null;

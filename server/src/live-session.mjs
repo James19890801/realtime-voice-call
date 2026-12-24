@@ -80,6 +80,7 @@ export class VoiceCallLiveSession {
     this.user = { text: '', timer: null };
     this.outputEndTimer = null;
     this.toolPending = 0;
+    this.toolUsedThisTurn = false;
     this.timers = [];
     this.micPeakWindow = [];
     this.noiseFloorRms = 0;
@@ -789,6 +790,7 @@ export class VoiceCallLiveSession {
     if (this.transcript.length > 200) this.transcript.shift();
     this.sendJson({ type: 'user_transcript', text, final: true });
     this.logger(JSON.stringify({ event: 'live_user_final', session: this.sessionId.slice(0, 12), chars: text.length, turn: this.turnCount }));
+    this.toolUsedThisTurn = false;
     if (isExplicitClearVisualRequest(text)) {
       this.cancelPendingVisual();
       this.currentVisual = null;
@@ -824,10 +826,13 @@ export class VoiceCallLiveSession {
     this.finalizeUser();
     if (!this.assistant) this.assistant = {
       turnId: shortId('turn'), text: '', audioStarted: false, startedAt: this.now(),
-      lastOutputAt: this.now(), firstAudioAt: null, audioBytes: 0, midVisualTriggered: false
+      lastOutputAt: this.now(), firstAudioAt: null, audioBytes: 0, midVisualTriggered: false,
+      firstDeltaAt: this.now(), streamVisualStarted: false
     };
     this.assistant.text += delta;
     this.assistant.lastOutputAt = this.now();
+    if (!this.assistant.firstDeltaAt) this.assistant.firstDeltaAt = this.now();
+    this.maybeStartStreamVisual();
     if (!this.frontRefusalLogged) {
       const refusal = detectRedirectOrRefusal(this.assistant.text);
       if (refusal) {
@@ -950,6 +955,7 @@ export class VoiceCallLiveSession {
         type: 'assistant_text', turnId: assistant.turnId, text, final: true, lang: 'zh'
       }));
       this.requestVisual(assistant.turnId, text).catch(() => {});
+      this.requestTaskCard(assistant.turnId, text).catch(() => {});
     }
     if (assistant.audioStarted) {
       const now = this.now();
@@ -986,6 +992,7 @@ export class VoiceCallLiveSession {
     this.cancelOutputEnd();
     this.setState('thinking', '我查一下，稍等。');
     const started = this.now();
+    this.toolUsedThisTurn = true;
     this.logger(JSON.stringify({ event: 'live_tool_call', session: this.sessionId.slice(0, 12), tool: name }));
     let output;
     if (name === 'ask_aipro') {
@@ -1196,12 +1203,28 @@ export class VoiceCallLiveSession {
   }
 
   flushPendingVisualIfReady() {
-    if (this.closed || !this.pendingVisualLatest) return;
-    const targetTurn = this.assistant?.turnId || shortId('vis');
-    if (this.pendingVisualTurn && this.assistant?.turnId && this.pendingVisualTurn === this.assistant.turnId) return;
+    if (this.closed || !this.pendingVisualLatest || !this.assistant?.turnId) return;
+    const targetTurn = this.assistant.turnId;
+    if (this.pendingVisualTurn && this.pendingVisualTurn === this.assistant.turnId) return;
     const visual = this.pendingVisualLatest;
     this.pendingVisualLatest = null;
     this.sendVisualPayload(targetTurn, visual);
+  }
+
+  maybeStartStreamVisual() {
+    const assistant = this.assistant;
+    if (!assistant || assistant.streamVisualStarted || this.closed || this.pendingVisualInFlight || this.pendingVisualPromise) return;
+    const lastUser = [...this.history].reverse().find(item => item.role === 'user');
+    const q = String(lastUser?.content || '').trim();
+    const a = String(assistant.text || '').trim();
+    if (!q || !a) return;
+    const sinceDelta = this.now() - (assistant.firstDeltaAt || assistant.startedAt || this.now());
+    const explicitDraw = isExplicitDrawRequest(q);
+    const ready = (explicitDraw && a.length >= 2) || a.length >= 18 || (/[。！？!?]/.test(a) && a.length >= 8) || (sinceDelta >= 700 && a.length >= 6);
+    if (!ready) return;
+    assistant.streamVisualStarted = true;
+    this.logger(JSON.stringify({ event: 'live_visual_stream_start', session: this.sessionId.slice(0, 12), turn: String(assistant.turnId || '').slice(0, 12), chars: a.length, elapsedMs: sinceDelta }));
+    this.startPendingVisual(q, '', a, { explicitDraw });
   }
 
   startPendingVisual(question, knowledge, answer = '', { explicitDraw = false } = {}) {
@@ -1241,6 +1264,19 @@ export class VoiceCallLiveSession {
         if (this.pendingVisualController === controller) this.pendingVisualController = null;
         if (epoch === this.visualEpoch) this.pendingVisualInFlight = false;
       });
+  }
+
+  async requestTaskCard(turnId, text) {
+    if (typeof this.config.planTaskCard !== 'function' || this.closed || !text) return;
+    const lastUser = [...this.history].reverse().find(item => item.role === 'user');
+    const q = lastUser?.content || '';
+    try {
+      const card = await this.config.planTaskCard({ question: q, answer: text, toolUsed: this.toolUsedThisTurn });
+      if (card && !this.closed) {
+        this.sendJson({ type: 'task_card', turnId: turnId || '', card });
+        this.logger(JSON.stringify({ event: 'task_card_sent', session: this.sessionId.slice(0, 12), type: card.type, status: card.status }));
+      }
+    } catch {}
   }
 
   async requestVisual(turnId, text) {

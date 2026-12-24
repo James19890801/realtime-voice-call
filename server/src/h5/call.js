@@ -58,6 +58,13 @@
     zoomInBtn: document.getElementById('zoomInBtn'),
     fitBtn: document.getElementById('fitBtn'),
     zoomLabel: document.getElementById('zoomLabel'),
+    taskCards: document.getElementById('taskCards'),
+    taskCardsList: document.getElementById('taskCardsList'),
+    taskCardsToggle: document.getElementById('taskCardsToggle'),
+    taskCardsChevron: document.getElementById('taskCardsChevron'),
+    taskCardsPeek: document.getElementById('taskCardsPeek'),
+    taskCardCount: document.getElementById('taskCardCount'),
+    taskCardPeekCount: document.getElementById('taskCardPeekCount'),
     conceptMask: document.getElementById('conceptMask'),
     conceptSheet: document.getElementById('conceptSheet'),
     conceptTabs: document.getElementById('conceptTabs'),
@@ -80,6 +87,14 @@
     idle: '待机', connecting: '连接', ready: '准备', listening: '在听',
     thinking: '推演', speaking: '播报', ended: '结束'
   };
+  const CARD_STATUS = {
+    success: { label: '已办成', glyph: '成' },
+    submitted: { label: '已提交', glyph: '提' },
+    query_result: { label: '已查到', glyph: '查' },
+    pending: { label: '待确认', glyph: '待' },
+    failed: { label: '未完成', glyph: '否' }
+  };
+  const CARD_TYPES = { query: '查询结果', registration: '报名结果', submission: '提交结果', action: '办理事项', receipt: '办理凭证' };
   const DIAL_MIN_MS = 2200;
   const VISUAL_STAGE_W = 480;
   const RECONNECT_DELAYS = [300, 600, 1000, 1500, 2000, 2500, 3000, 3000, 3000, 3000, 3000, 3000];
@@ -101,6 +116,7 @@
     pointers: new Map(), pinch: null, drag: null,
     leftCollapsed: false, reactor: null, reactorStopped: false, updatedTimer: null,
     executive: null, execUserTouched: false, execAutoTimer: null, execCloseTimer: null, execCopyTimer: null,
+    taskCards: [], taskCardsCollapsed: false, taskCardCopyTimers: new Map(),
     flashTimer: null, guideTimer: null, guideShown: false, copyTimer: null,
     seenConcepts: new Set(), viewedConcepts: new Set(), conceptMeta: {},
     turn: {
@@ -1095,6 +1111,227 @@
     }
   }
 
+  function formatCardTime(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    const p = n => String(n).padStart(2, '0');
+    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function cardText(card) {
+    const status = CARD_STATUS[card.status] || CARD_STATUS.pending;
+    const lines = ['【' + (CARD_TYPES[card.type] || '办理结果') + ' · ' + status.label + '】', card.title || ''];
+    if (card.headline) lines.push(card.headline);
+    for (const f of card.fields || []) lines.push(f.label + '：' + f.value);
+    if (card.materials && card.materials.length) lines.push('办理资料：' + card.materials.join('；'));
+    if (card.receiptId) lines.push('编号：' + card.receiptId);
+    if (card.nextSteps && card.nextSteps.length) lines.push('下一步：' + card.nextSteps.join('；'));
+    lines.push('来源：' + (card.source || '本次对话与办理记录') + ' · ' + formatCardTime(card.createdAt));
+    if (card.note) lines.push('说明：' + card.note);
+    return lines.join('\n');
+  }
+
+  async function copyTaskCard(card, btn) {
+    const text = cardText(card);
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (e) {}
+    if (!ok) {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        ok = document.execCommand('copy');
+        area.remove();
+      } catch (e) {}
+    }
+    if (btn) {
+      btn.textContent = ok ? '已复制' : '复制失败';
+      const oldTimer = app.taskCardCopyTimers.get(btn);
+      if (oldTimer) clearTimeout(oldTimer);
+      const timer = setTimeout(() => {
+        app.taskCardCopyTimers.delete(btn);
+        if (btn.isConnected) btn.textContent = '复制结果';
+      }, 1600);
+      app.taskCardCopyTimers.set(btn, timer);
+    }
+  }
+
+  function setTaskCardsCollapsed(collapsed) {
+    app.taskCardsCollapsed = !!collapsed;
+    const hasCards = app.taskCards.length > 0;
+    if (els.taskCards) els.taskCards.hidden = !hasCards || app.taskCardsCollapsed;
+    if (els.taskCardsPeek) els.taskCardsPeek.hidden = !hasCards || !app.taskCardsCollapsed;
+    if (els.taskCardsChevron) els.taskCardsChevron.textContent = app.taskCardsCollapsed ? '展开' : '收起';
+  }
+
+  function renderTaskCards() {
+    if (!els.taskCards || !els.taskCardsList) return;
+    const cards = app.taskCards.slice(0, 6);
+    els.taskCardsList.replaceChildren();
+    for (const card of cards) {
+      const status = CARD_STATUS[card.status] || CARD_STATUS.pending;
+      const article = document.createElement('article');
+      article.className = 'task-card';
+      article.dataset.status = card.status || 'pending';
+      article.dataset.cardId = card.id || '';
+
+      const head = document.createElement('div');
+      head.className = 'tc-head';
+      const mark = document.createElement('div');
+      mark.className = 'tc-mark';
+      mark.textContent = status.glyph;
+      const heading = document.createElement('div');
+      heading.className = 'tc-heading';
+      const kicker = document.createElement('div');
+      kicker.className = 'tc-kicker';
+      kicker.textContent = (CARD_TYPES[card.type] || '办理结果') + ' · AI 整理';
+      const title = document.createElement('h3');
+      title.className = 'tc-title';
+      title.textContent = card.title || (CARD_TYPES[card.type] || '办理结果');
+      heading.append(kicker, title);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'tc-remove';
+      remove.setAttribute('aria-label', '移除结果卡片');
+      remove.textContent = '✕';
+      remove.addEventListener('click', () => {
+        app.taskCards = app.taskCards.filter(item => item.id !== card.id);
+        renderTaskCards();
+      });
+      head.append(mark, heading, remove);
+
+      const seal = document.createElement('div');
+      seal.className = 'tc-seal';
+      const sealGlyph = document.createElement('b');
+      sealGlyph.textContent = status.glyph;
+      const sealText = document.createElement('span');
+      sealText.textContent = status.label;
+      seal.append(sealGlyph, sealText);
+
+      article.append(head, seal);
+      if (card.headline) {
+        const p = document.createElement('p');
+        p.className = 'tc-headline';
+        p.textContent = card.headline;
+        article.appendChild(p);
+      }
+      if (Array.isArray(card.fields) && card.fields.length) {
+        const dl = document.createElement('dl');
+        dl.className = 'tc-fields';
+        for (const field of card.fields) {
+          const row = document.createElement('div');
+          row.className = 'tc-field';
+          const dt = document.createElement('dt');
+          dt.textContent = field.label;
+          const dd = document.createElement('dd');
+          dd.textContent = field.value;
+          row.append(dt, dd);
+          dl.appendChild(row);
+        }
+        article.appendChild(dl);
+      }
+      if (Array.isArray(card.materials) && card.materials.length) {
+        const block = document.createElement('div');
+        block.className = 'tc-block';
+        const h4 = document.createElement('h4');
+        h4.textContent = '办理资料';
+        const ul = document.createElement('ul');
+        for (const item of card.materials) {
+          const li = document.createElement('li');
+          li.textContent = item;
+          ul.appendChild(li);
+        }
+        block.append(h4, ul);
+        article.appendChild(block);
+      }
+      if (Array.isArray(card.nextSteps) && card.nextSteps.length) {
+        const block = document.createElement('div');
+        block.className = 'tc-block';
+        const h4 = document.createElement('h4');
+        h4.textContent = '下一步';
+        const ol = document.createElement('ol');
+        for (const item of card.nextSteps) {
+          const li = document.createElement('li');
+          li.textContent = item;
+          ol.appendChild(li);
+        }
+        block.append(h4, ol);
+        article.appendChild(block);
+      }
+      if (card.receiptId) {
+        const receipt = document.createElement('div');
+        receipt.className = 'tc-receipt';
+        receipt.textContent = '编号 · ' + card.receiptId;
+        article.appendChild(receipt);
+      }
+      const foot = document.createElement('div');
+      foot.className = 'tc-foot';
+      const source = document.createElement('div');
+      source.textContent = '来源：' + (card.source || '本次对话与办理记录') + ' · ' + formatCardTime(card.createdAt);
+      foot.appendChild(source);
+      if (card.note) {
+        const note = document.createElement('div');
+        note.className = 'tc-note';
+        note.textContent = card.note;
+        foot.appendChild(note);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'tc-actions';
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'tc-copy';
+      copy.textContent = '复制结果';
+      copy.addEventListener('click', () => copyTaskCard(card, copy));
+      actions.appendChild(copy);
+      foot.appendChild(actions);
+      article.appendChild(foot);
+      els.taskCardsList.appendChild(article);
+    }
+    const count = app.taskCards.length;
+    if (els.taskCardCount) els.taskCardCount.textContent = String(count);
+    if (els.taskCardPeekCount) els.taskCardPeekCount.textContent = String(count);
+    if (!count) {
+      if (els.taskCards) els.taskCards.hidden = true;
+      if (els.taskCardsPeek) els.taskCardsPeek.hidden = true;
+      return;
+    }
+    setTaskCardsCollapsed(app.taskCardsCollapsed);
+  }
+
+  function addTaskCard(card) {
+    if (!card || !card.title || !card.status) return;
+    const signature = card.id || [card.type, card.status, card.title, card.headline, (card.fields || []).map(f => f.label + f.value).join('|')].join('#');
+    if (app.taskCards.some(item => (item.id || '') === signature)) return;
+    card.id = card.id || signature;
+    app.taskCards.unshift(card);
+    if (app.taskCards.length > 6) app.taskCards.length = 6;
+    app.taskCardsCollapsed = false;
+    renderTaskCards();
+    if (els.taskCardsPeek) {
+      els.taskCardsPeek.classList.remove('is-pulse');
+      void els.taskCardsPeek.offsetWidth;
+      els.taskCardsPeek.classList.add('is-pulse');
+    }
+  }
+
+  function clearTaskCards() {
+    app.taskCards = [];
+    app.taskCardsCollapsed = false;
+    if (els.taskCardsList) els.taskCardsList.replaceChildren();
+    if (els.taskCards) els.taskCards.hidden = true;
+    if (els.taskCardsPeek) els.taskCardsPeek.hidden = true;
+    if (els.taskCardCount) els.taskCardCount.textContent = '0';
+    if (els.taskCardPeekCount) els.taskCardPeekCount.textContent = '0';
+  }
+
   function clearVisual() {
     stopVisualAnimation();
     app.visualPlan = null;
@@ -1271,6 +1508,7 @@
     closeConcept();
     app.execUserTouched = false;
     if (app.execAutoTimer) { clearTimeout(app.execAutoTimer); app.execAutoTimer = null; }
+    clearTaskCards();
     clearVisual();
     app.reactorStopped = false;
     updateReactorPause();
@@ -1584,6 +1822,9 @@
       case 'visual_payload':
         applyVisualMessage(message);
         break;
+      case 'task_card':
+        addTaskCard(message.card || null);
+        break;
       case 'error':
         showError(message.message || '这一步没成功，请再说一次。');
         if (app.running && !app.stopping) {
@@ -1800,6 +2041,8 @@
       const isOpen = !els.execBrief.hidden && els.execBrief.classList.contains('is-open');
       setExecOpen(!isOpen);
     });
+    if (els.taskCardsToggle) els.taskCardsToggle.addEventListener('click', () => setTaskCardsCollapsed(true));
+    if (els.taskCardsPeek) els.taskCardsPeek.addEventListener('click', () => setTaskCardsCollapsed(false));
     if (els.execPeek) els.execPeek.addEventListener('click', () => {
       if (!app.executive) return;
       app.execUserTouched = true;

@@ -21,6 +21,7 @@ import { createIdentityContext } from './identity-context.mjs';
 import { createAiproContext } from './aipro-context.mjs';
 import { PersonalWikiStore } from './wiki-store.mjs';
 import { createVisualPlanner } from './visual-planner.mjs';
+import { createTaskCardPlanner } from './task-card-planner.mjs';
 
 const MAX_BODY_BYTES = 4096;
 const CONTENT_TYPES = {
@@ -117,6 +118,7 @@ export function createVoiceCallServer({
   const identityContext = deps.identityContext || createIdentityContext({ storePath: config.identityContextPath, logger, now });
   const wikiStore = deps.wikiStore !== undefined ? deps.wikiStore : new PersonalWikiStore({ path: config.identityContextPath, config, logger, now });
   const planVisual = deps.planVisual || createVisualPlanner({ config, logger, fetchImpl: deps.visualFetch });
+  const planTaskCard = deps.planTaskCard || createTaskCardPlanner({ config, logger, fetchImpl: deps.taskCardFetch });
   const metrics = deps.metrics !== undefined ? deps.metrics : new CallMetrics({ path: config.metricsPath, logger });
   const resumeLimiter = new SlidingWindowLimiter({ limit: 120, windowMs: config.session.sessionWindowMs, now });
   const limiter = new SlidingWindowLimiter({
@@ -326,7 +328,7 @@ export function createVoiceCallServer({
       const aiproContext = deps.buildAiproContext
         ? await deps.buildAiproContext(profile)
         : createAiproContext(profile, config, identityContext);
-      const runtimeConfig = { ...config, qcaBrain: deps.qcaBrain || qcaBrain, planVisual };
+      const runtimeConfig = { ...config, qcaBrain: deps.qcaBrain || qcaBrain, planVisual, planTaskCard };
       const useLive = runtimeConfig.voiceEngine === 'live' && runtimeConfig.live?.enabled !== false && deps.forceCascade !== true;
       if (!useLive && !speechRequest) {
         starting = true;

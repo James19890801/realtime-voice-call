@@ -166,6 +166,20 @@
       </aside>
 
       <button class="exec-peek" id="execPeek" type="button" hidden><span class="peek-star">✦</span> 决策摘要</button>
+      <aside class="task-cards" id="taskCards" hidden aria-label="办理结果">
+        <header class="task-cards-head">
+          <button class="task-cards-title" id="taskCardsToggle" type="button">
+            <span class="tc-spark">✦</span><span>办理结果 · AI 整理</span>
+            <span class="tc-count" id="taskCardCount">0</span>
+            <span class="tc-chevron" id="taskCardsChevron">收起</span>
+          </button>
+        </header>
+        <div class="task-cards-list" id="taskCardsList"></div>
+      </aside>
+      <button class="task-cards-peek" id="taskCardsPeek" type="button" hidden>
+        <span class="tc-spark">✦</span> 办理结果 <span id="taskCardPeekCount">0</span>
+      </button>
+
       <div class="canvas-toolbar" role="toolbar" aria-label="画板控制">
         <span class="toolbar-code">画板</span>
         <button id="collapseLeftBtn" type="button" title="收起/展开对话栏">收起对话</button>
