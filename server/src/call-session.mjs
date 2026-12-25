@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { getMaterialContext } from './material-reader.mjs';
 import { RealtimeAsr } from './asr.mjs';
 import { streamTts, abortError } from './tts.mjs';
 import {
@@ -150,6 +151,11 @@ export class VoiceCallSession {
     this.echoGuard = null;
     this.micPeakWindow = [];
     this.noiseFloorRms = 0;
+    this.callMode = 'chat';
+    this.meeting = { active: false, paused: false, startedAt: 0, endedAt: 0, segments: [] };
+    this.meetingEpoch = 0;
+    this.meetingSummaryBusy = false;
+    this.materials = [];
     const baseSpeechRequest = deps.speechRequest || fallbackSpeechRequest;
     this.voice = {
       speechRequest: (text, language, ownerVoice) => {
@@ -372,7 +378,7 @@ export class VoiceCallSession {
     const thread = this.history.slice(-6).map(item => (item.role === 'user' ? '用户：' : '小詹：') + item.content).join('\n');
     this.logger(JSON.stringify({ event: 'cascade_visual_stream_start', session: this.sessionId.slice(0, 12), turn: String(turn.id || '').slice(0, 12), chars: a.length, elapsedMs: sinceFirst }));
     const promise = Promise.resolve().then(() => this.config.planVisual({
-      question: q, answer: a, thread, currentVisual: this.currentVisual,
+      question: q, answer: a, thread, knowledge: this.buildMaterialContext(q, 2000), currentVisual: this.currentVisual,
       turnId: turn.id, phase: 'stream', explicitDraw, signal: controller.signal
     })).then((visual) => {
       if (this.visualController === controller) this.visualController = null;
@@ -404,12 +410,129 @@ export class VoiceCallSession {
       const q = lastUser?.content || '';
       const thread = this.history.slice(-6).map(item => (item.role === 'user' ? '用户：' : '小詹：') + item.content).join('\n');
       const visual = await this.config.planVisual({
-        question: q, answer: text, thread, currentVisual: this.currentVisual,
+        question: q, answer: text, thread, knowledge: this.buildMaterialContext(q, 2000), currentVisual: this.currentVisual,
         turnId, phase: 'final', explicitDraw: isExplicitDrawRequest(q), signal: controller.signal
       });
       if (this.visualController === controller) this.visualController = null;
       if (!this.closed && !controller.signal.aborted && visual) this.sendVisualPayload(turnId, visual);
     } catch {}
+  }
+
+  buildMaterialContext(query = '', limit = 3000) {
+    try { return getMaterialContext(this.materials || [], query, limit); } catch { return ''; }
+  }
+
+  addMaterial(material) {
+    if (!Array.isArray(this.materials)) this.materials = [];
+    if (this.materials.length >= 5) throw Object.assign(Error('最多保留 5 份资料，请先移除不需要的资料'), { status: 400, code: 'too_many_materials' });
+    const mat = {
+      id: String(material?.id || ('mat_' + shortId('m'))).slice(0, 40),
+      name: String(material?.name || '未命名资料').slice(0, 80),
+      kind: String(material?.kind || 'text').slice(0, 16),
+      url: material?.url ? String(material.url).slice(0, 300) : '',
+      pages: (Array.isArray(material?.pages) ? material.pages : []).slice(0, 40).map(p => ({ title: String(p?.title || '').slice(0, 80), text: String(p?.text || '').slice(0, 8000) })),
+      chars: Number(material?.chars) || 0,
+      preview: String(material?.preview || '').slice(0, 240),
+      addedAt: this.now()
+    };
+    this.materials.push(mat);
+    const summary = { id: mat.id, name: mat.name, kind: mat.kind, pages: mat.pages.length, chars: mat.chars, preview: mat.preview, titles: mat.pages.map(p => p.title).slice(0, 6) };
+    this.sendJson({ type: 'material_ready', material: summary });
+    this.logger(JSON.stringify({ event: 'material_ready', session: this.sessionId.slice(0, 12), kind: mat.kind, pages: mat.pages.length, chars: mat.chars }));
+    return summary;
+  }
+
+  resetMeeting(active = true) {
+    this.meetingEpoch = (this.meetingEpoch || 0) + 1;
+    this.meeting = { active: !!active, paused: false, startedAt: this.now(), endedAt: 0, segments: [] };
+  }
+
+  setMeetingMode(mode, { fresh = false } = {}) {
+    if (this.closed) return;
+    const next = mode === 'listen' ? 'listen' : 'chat';
+    if (next === 'listen') {
+      try { this.visualController?.abort(); } catch {}
+      this.visualController = null;
+      this.cancelCurrentTurn('mode_listen');
+      this.sendJson({ type: 'audio_clear', reason: 'mode_listen' });
+      if (fresh || !this.meeting.active) this.resetMeeting(true);
+      this.callMode = 'listen';
+      const state = this.meeting.paused ? 'paused' : 'recording';
+      this.sendJson({ type: 'mode_changed', mode: 'listen', state });
+      this.sendJson({ type: 'meeting_state', state, segments: this.meeting.segments.length, startedAt: this.meeting.startedAt });
+      this.sendJson({ type: 'state', state: 'listening', hint: state === 'paused' ? '旁听已暂停' : '旁听记录中' });
+      this.logger(JSON.stringify({ event: 'meeting_mode_changed', session: this.sessionId.slice(0, 12), mode: 'listen', state }));
+      return;
+    }
+    this.meeting.active = false;
+    this.meeting.paused = false;
+    this.callMode = 'chat';
+    this.sendJson({ type: 'mode_changed', mode: 'chat', state: 'listening' });
+    this.sendJson({ type: 'state', state: 'listening' });
+    this.logger(JSON.stringify({ event: 'meeting_mode_changed', session: this.sessionId.slice(0, 12), mode: 'chat' }));
+  }
+
+  handleListenControl(action) {
+    if (this.closed) return;
+    if (action === 'pause') {
+      this.meeting.paused = true;
+      this.sendJson({ type: 'meeting_state', state: 'paused', segments: this.meeting.segments.length, startedAt: this.meeting.startedAt });
+      this.sendJson({ type: 'state', state: 'listening', hint: '旁听已暂停' });
+      return;
+    }
+    if (action === 'resume' || action === 'start') {
+      if (action === 'start' || !this.meeting.active) this.resetMeeting(true);
+      else this.meeting.paused = false;
+      this.callMode = 'listen';
+      this.sendJson({ type: 'meeting_state', state: 'recording', segments: this.meeting.segments.length, startedAt: this.meeting.startedAt });
+      this.sendJson({ type: 'state', state: 'listening', hint: '旁听记录中' });
+      return;
+    }
+    if (action === 'finish') this.finishMeeting().catch(() => {});
+  }
+
+  async finishMeeting() {
+    if (this.closed || this.meetingSummaryBusy) return;
+    this.meetingSummaryBusy = true;
+    const epoch = this.meetingEpoch;
+    this.meeting.active = false;
+    this.meeting.paused = false;
+    this.meeting.endedAt = this.now();
+    const segments = this.meeting.segments.slice();
+    this.sendJson({ type: 'meeting_state', state: 'summarizing', segments: segments.length });
+    this.sendJson({ type: 'state', state: 'thinking', hint: '正在整理会议纪要…' });
+    try {
+      const summarize = typeof this.config.summarizeMeeting === 'function' ? this.config.summarizeMeeting : null;
+      const result = summarize ? await summarize({ segments, startedAt: this.meeting.startedAt, endedAt: this.meeting.endedAt }) : null;
+      if (this.closed || epoch !== this.meetingEpoch || this.callMode !== 'listen') return;
+      const minutes = result?.minutes || { topic: '旁听记录', conclusions: [], todos: [], risks: [], metrics: [], quotes: segments.slice(0, 5).map(s => s.text), range: { startedAt: this.meeting.startedAt, endedAt: this.meeting.endedAt, segments: segments.length } };
+      this.sendJson({ type: 'meeting_summary', minutes, markdown: result?.markdown || '', degraded: result?.degraded !== false, segments: segments.length });
+      this.sendJson({ type: 'meeting_state', state: 'summary_ready', segments: segments.length });
+      this.sendJson({ type: 'state', state: 'listening', hint: segments.length ? '纪要已生成' : '还没有旁听到内容' });
+      this.logger(JSON.stringify({ event: 'meeting_summary_sent', session: this.sessionId.slice(0, 12), segments: segments.length, degraded: result?.degraded !== false }));
+      if (typeof this.config.planVisual === 'function' && segments.length) {
+        const m = minutes || {};
+        const summaryLines = [
+          m.topic ? `主题：${m.topic}` : '',
+          ...(Array.isArray(m.conclusions) ? m.conclusions.map(x => `结论：${x}`) : []),
+          ...(Array.isArray(m.todos) ? m.todos.map(t => `待办：${t.item || t}`) : []),
+          ...(Array.isArray(m.risks) ? m.risks.map(x => `风险：${x}`) : [])
+        ].filter(Boolean).join('；');
+        const transcript = segments.map(s => s.text).join('；').slice(0, 3000);
+        try {
+          const visual = await this.config.planVisual({
+            question: `根据会议纪要整理核心议题、结论与待办结构：${String(m.topic || '').slice(0, 30)}`,
+            answer: (summaryLines || transcript).slice(0, 2500),
+            knowledge: transcript,
+            currentVisual: this.currentVisual,
+            phase: 'final', explicitDraw: false
+          });
+          if (!this.closed && epoch === this.meetingEpoch && this.callMode === 'listen' && visual && (visual.kind !== 'none' || visual.clear)) this.sendVisualPayload('meet_' + shortId('sum'), visual);
+        } catch {}
+      }
+    } catch {} finally {
+      this.meetingSummaryBusy = false;
+    }
   }
 
   finishWithMessage(reason, text) {
@@ -577,6 +700,19 @@ export class VoiceCallSession {
     this.lastActivityAt = this.now();
     let value = String(text || '').trim().slice(0, 1000);
     if (!value) return;
+    if (this.callMode === 'listen') {
+      if (!this.meeting.active || this.meeting.paused) {
+        this.sendJson({ type: 'user_transcript', text: value, final: true, ignored: 'listen_inactive' });
+        return;
+      }
+      const seq = this.meeting.segments.length + 1;
+      const at = this.now();
+      this.meeting.segments.push({ seq, at, text: value });
+      this.sendJson({ type: 'user_transcript', text: value, final: true });
+      this.sendJson({ type: 'meeting_segment', seq, at, text: value, final: true });
+      this.logger(JSON.stringify({ event: 'meeting_segment', session: this.sessionId.slice(0, 12), seq, chars: value.length }));
+      return;
+    }
     if (this.bargeTranscriptPending) {
       this.bargeTranscriptPending = false;
       const remaining = stripInterruptLead(value);
@@ -683,7 +819,8 @@ export class VoiceCallSession {
     if (!message || typeof message !== 'object') return;
     const type = message.type;
     if (type === 'start') {
-      if (message.greet !== false && !this.greeted && this.config.session?.greeting !== false) {
+      if (message.mode === 'listen') this.setMeetingMode('listen', { fresh: true });
+      if (this.callMode !== 'listen' && message.greet !== false && !this.greeted && this.config.session?.greeting !== false) {
         this.greeted = true;
         let greeting = this.config.session?.greetingText || '喂，我是小詹，你说。';
         if (this.profile?.name && !greeting.includes(this.profile.name)) {
@@ -694,6 +831,14 @@ export class VoiceCallSession {
         // Greeting must not block ASR audio intake.
         this.speakStandalone(greeting, 'zh').catch(() => {});
       }
+      return;
+    }
+    if (type === 'mode_set') {
+      this.setMeetingMode(message.mode === 'listen' ? 'listen' : 'chat', { fresh: message.fresh === true });
+      return;
+    }
+    if (type === 'listen_control') {
+      this.handleListenControl(String(message.action || ''));
       return;
     }
     if (type === 'interrupt') {
@@ -726,6 +871,7 @@ export class VoiceCallSession {
     if (this.closed) return;
     const chunk = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
     if (!chunk.length || chunk.length > 64 * 1024) return;
+    if (this.callMode === 'listen' && (!this.meeting.active || this.meeting.paused)) return;
     const rms = pcmRms16(chunk);
     if (rms > 0) {
       const now = this.now();
@@ -947,7 +1093,7 @@ export class VoiceCallSession {
   }
 
   async startTurn(userText) {
-    if (this.closed) return;
+    if (this.closed || this.callMode === 'listen') return;
     this.clearPendingUtterance();
     this.bargeTranscriptPending = false;
     if (this.currentTurn) {
@@ -1076,6 +1222,7 @@ export class VoiceCallSession {
         : '本次来电人当前没有可用的个人只读查询凭证：只回答公开知识、课程与一般问题；不调用个人只读业务工具，不编造个人数据；涉及个人数据时如实说明这项暂时查不了，不要引导对方去微信，直接在本通话继续帮助能回答的部分。',
       '若工具没有可用身份凭证或查询被拒绝，如实说明该项限制，不要让用户重复授权、不要绕路、不要编造结果。',
       '当前北京时间：' + new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) + '。',
+      this.buildMaterialContext(userText, 3000),
       '',
       userText
     ].join('\n');

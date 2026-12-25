@@ -450,6 +450,91 @@ test('Live session plans visual during streaming so diagram appears with speech,
   session.close('test_done');
 });
 
+test('Live session retries early visual planning during speech when first attempt yields no chart', async () => {
+  let calls = 0;
+  const client = new FakeWs();
+  let upstream = null;
+  const config = sessionConfig({
+    voiceEngine: 'live',
+    live: { enabled: true, url: 'wss://example.invalid/live', frontModel: 'qwen-audio-4-0-realtime-preview', voice: 'wulong' },
+    tts: { endpoint: 'https://example.invalid/tts', apiKey: 'key', ownerVoice: 'voice', timeoutMs: 5000 },
+    planVisual: async (req) => {
+      calls++;
+      if (calls === 1) return { kind: 'none', explicit: true, clear: false, source: 'model' };
+      return {
+        kind: 'concept', kindLabel: '概念图', title: '本体论', template: 'concept_map3', source: 'model',
+        slots: { title: '本体论', items: [{ label: '世界构成' }, { label: '实体属性' }, { label: '关系' }] }
+      };
+    }
+  });
+  const session = new VoiceCallLiveSession({
+    ws: client, config, sessionId: 'vc_vis_retry', ip: '127.0.0.1',
+    metrics: null, logger: () => {},
+    deps: { LiveWebSocket: class extends FakeUpstream { constructor(u, o) { super(u, o); upstream = this; } } }
+  });
+  const started = session.start();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4-0-realtime-preview', voice: 'wulong' } }));
+  await started;
+  session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
+  session.history.push({ role: 'user', content: '什么是本体论' });
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '本体论是研究世界构成与关系的哲学分支。' }));
+  assert.equal(await waitFor(() => calls === 1, 500), true);
+  assert.equal(client.json('visual_payload').length, 0);
+  await sleep(1200);
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '在AI里用来表示实体、属性和关系。' }));
+  assert.equal(await waitFor(() => calls >= 2, 500), true);
+  assert.equal(await waitFor(() => client.json('visual_payload').length === 1, 500), true);
+  assert.equal(client.json('visual_payload')[0].visual.template, 'concept_map3');
+  session.close('test_done');
+});
+
+test('Live session draws immediately from tool results and cancels filler visual planning', async () => {
+  const visualCalls = [];
+  const client = new FakeWs();
+  let upstream = null;
+  const config = sessionConfig({
+    voiceEngine: 'live',
+    live: { enabled: true, url: 'wss://example.invalid/live', frontModel: 'qwen-audio-4-0-realtime-preview', voice: 'wulong' },
+    tts: { endpoint: 'https://example.invalid/tts', apiKey: 'key', ownerVoice: 'voice', timeoutMs: 5000 },
+    qcaBrain: { answer: async () => ({ text: '查到你有 3 位学员：张三、李四、王五。' }) },
+    planVisual: async (req) => {
+      visualCalls.push(req);
+      if (!req.knowledge) return { kind: 'none', keep: true, source: 'model' };
+      return {
+        kind: 'semantic', kindLabel: '人员画像', title: '学员情况', template: 'persona_maturity_map', source: 'model',
+        slots: { title: '学员情况', layout: 'persona', blocks: { people: [{ id: 'p1', name: '张三', role: '学员', maturity: '探索', contact: '首次接触', avatar: 'neutral' }] } }
+      };
+    }
+  });
+  const session = new VoiceCallLiveSession({
+    ws: client, config, sessionId: 'vc_tool_vis', ip: '127.0.0.1',
+    metrics: null, logger: () => {},
+    deps: { LiveWebSocket: class extends FakeUpstream { constructor(u, o) { super(u, o); upstream = this; } } }
+  });
+  const started = session.start();
+  upstream.readyState = 1;
+  upstream.emit('open');
+  await sleep(5);
+  upstream.emit('message', JSON.stringify({ type: 'session.updated', session: { model: 'qwen-audio-4.0-realtime-preview', voice: 'wulong' } }));
+  await started;
+  session.onClientMessage(JSON.stringify({ type: 'start', greet: false }));
+  session.history.push({ role: 'user', content: '帮我看看我的学员情况' });
+  upstream.emit('message', JSON.stringify({ type: 'session.output_transcript.delta', delta: '好的，我查一下。' }));
+  await sleep(30);
+  assert.equal(visualCalls.length, 0);
+  upstream.emit('message', JSON.stringify({
+    type: 'session.event',
+    event: { type: 'response.output_item.added', item: { type: 'function_call', name: 'ask_aipro', call_id: 'call_students', arguments: '{"question":"查一下我的学员"}' } }
+  }));
+  assert.equal(await waitFor(() => client.json('visual_payload').length === 1, 1000), true);
+  assert.ok(visualCalls.some(c => String(c.knowledge || '').includes('张三')));
+  assert.equal(client.json('visual_payload')[0].visual.template, 'persona_maturity_map');
+  session.close('test_done');
+});
+
 test('Live session re-arms outputEndTimer after ask_aipro finishes so input gate never deadlocks', async () => {
   const { session, client, getUpstream } = makeSession(null);
   const started = session.start();

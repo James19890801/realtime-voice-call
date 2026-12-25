@@ -22,6 +22,8 @@ import { createAiproContext } from './aipro-context.mjs';
 import { PersonalWikiStore } from './wiki-store.mjs';
 import { createVisualPlanner } from './visual-planner.mjs';
 import { createTaskCardPlanner } from './task-card-planner.mjs';
+import { createMeetingSummarizer } from './meeting-summarizer.mjs';
+import { extractMaterial, extractWebMaterial, supportedExtensions } from './material-reader.mjs';
 
 const MAX_BODY_BYTES = 4096;
 const CONTENT_TYPES = {
@@ -52,13 +54,13 @@ function safeEqual(a, b) {
   return timingSafeEqual(ha, hb);
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', chunk => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         reject(Object.assign(Error('body_too_large'), { status: 413 }));
         req.destroy();
         return;
@@ -119,6 +121,7 @@ export function createVoiceCallServer({
   const wikiStore = deps.wikiStore !== undefined ? deps.wikiStore : new PersonalWikiStore({ path: config.identityContextPath, config, logger, now });
   const planVisual = deps.planVisual || createVisualPlanner({ config, logger, fetchImpl: deps.visualFetch });
   const planTaskCard = deps.planTaskCard || createTaskCardPlanner({ config, logger, fetchImpl: deps.taskCardFetch });
+  const summarizeMeeting = deps.summarizeMeeting || createMeetingSummarizer({ config, logger, fetchImpl: deps.meetingFetch });
   const metrics = deps.metrics !== undefined ? deps.metrics : new CallMetrics({ path: config.metricsPath, logger });
   const resumeLimiter = new SlidingWindowLimiter({ limit: 120, windowMs: config.session.sessionWindowMs, now });
   const limiter = new SlidingWindowLimiter({
@@ -131,6 +134,7 @@ export function createVoiceCallServer({
     windowMs: config.session.sessionWindowMs,
     now
   });
+  const contextLimiter = new SlidingWindowLimiter({ limit: 10, windowMs: 60_000, now });
   const sessions = new Map();
   const activeSessionCount = () => {
     let count = 0;
@@ -148,7 +152,7 @@ export function createVoiceCallServer({
       const pathname = url.pathname;
       if (pathname === '/voice-call/health' && req.method === 'GET') {
         return jsonResponse(res, 200, {
-          ok: configured, service: 'voice-call', version: SERVICE_VERSION,
+          ok: configured, service: 'aipro-voice-call', version: SERVICE_VERSION,
           time: now(), uptimeMs: now() - startedAt, activeCalls: activeSessionCount(),
           configured, errors: configured ? [] : runtimeErrors
         });
@@ -258,6 +262,33 @@ export function createVoiceCallServer({
         logger(JSON.stringify({ event: 'miniprogram_bind_code_issued', session: 'bind' }));
         return jsonResponse(res, 200, { code: issued.code, expiresAt: issued.expiresAt, profile: issued.profile });
       }
+      if (pathname === '/voice-call/context' && req.method === 'POST') {
+        if (!configured) return jsonResponse(res, 503, { error: 'voice_call_not_configured' });
+        const body = await readJsonBody(req, 13 * 1024 * 1024);
+        const claims = verifySessionToken(body?.token, config.sessionSecret, { now: 0 });
+        if (!claims || !claims.sid) return jsonResponse(res, 401, { error: 'session_invalid' });
+        const session = sessions.get(claims.sid);
+        if (!session || session.closed) return jsonResponse(res, 404, { error: 'session_not_found' });
+        if (!contextLimiter.acquire('context:' + claims.sid)) return jsonResponse(res, 429, { error: 'rate_limited' });
+        let material;
+        try {
+          if (body.type === 'url') {
+            material = await extractWebMaterial(body.url);
+          } else {
+            const raw = String(body.data || '');
+            if (!raw) return jsonResponse(res, 400, { error: 'file_data_required', message: '没有收到文件内容' });
+            const buffer = Buffer.from(raw, 'base64');
+            if (!buffer.length) return jsonResponse(res, 400, { error: 'file_data_required', message: '文件是空的' });
+            material = await extractMaterial({ name: body.name, mime: body.mime, buffer });
+          }
+        } catch (error) {
+          logger(JSON.stringify({ event: 'material_failed', session: claims.sid.slice(0, 12), code: String(error?.code || 'error').slice(0, 40) }));
+          return jsonResponse(res, error?.status && Number.isInteger(error.status) ? error.status : 400, { error: String(error?.code || 'material_failed').slice(0, 40), message: String(error?.message || '资料读取失败').slice(0, 120) });
+        }
+        const summary = session.addMaterial(material);
+        logger(JSON.stringify({ event: 'material_added', session: claims.sid.slice(0, 12), kind: summary.kind, pages: summary.pages, chars: summary.chars }));
+        return jsonResponse(res, 200, { ok: true, material: summary, supported: supportedExtensions() });
+      }
       if (pathname === '/voice-call' || pathname.startsWith('/voice-call/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') return jsonResponse(res, 405, { error: 'method_not_allowed' });
         return await serveStatic(req, res, config.h5Dir, pathname);
@@ -328,7 +359,7 @@ export function createVoiceCallServer({
       const aiproContext = deps.buildAiproContext
         ? await deps.buildAiproContext(profile)
         : createAiproContext(profile, config, identityContext);
-      const runtimeConfig = { ...config, qcaBrain: deps.qcaBrain || qcaBrain, planVisual, planTaskCard };
+      const runtimeConfig = { ...config, qcaBrain: deps.qcaBrain || qcaBrain, planVisual, planTaskCard, summarizeMeeting };
       const useLive = runtimeConfig.voiceEngine === 'live' && runtimeConfig.live?.enabled !== false && deps.forceCascade !== true;
       if (!useLive && !speechRequest) {
         starting = true;

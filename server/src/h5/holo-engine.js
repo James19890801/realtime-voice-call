@@ -1302,7 +1302,7 @@ function routeForwardOrtho(src, dst, obstacles, bounds, occupied, stageGap) {
   return { points: simplifyOrthoPoints(raw), cells };
 }
 
-function routeBackwardOrtho(src, dst, geom) {
+function routeBackwardOrtho(src, dst, geom, slot = 0) {
   const srcLane = geom.laneYs[src.ri], dstLane = geom.laneYs[dst.ri];
   const srcTopOk = src.sub === 0, dstTopOk = dst.sub === 0;
   const srcBotOk = src.sub === src.laneRows - 1, dstBotOk = dst.sub === dst.laneRows - 1;
@@ -1317,7 +1317,11 @@ function routeBackwardOrtho(src, dst, geom) {
   else if (srcBotOk) side = 'bottom';
   const srcPadY = side === 'top' ? srcLane.y + 3 : srcLane.y + srcLane.h - 3;
   const dstPadY = side === 'top' ? dstLane.y + 3 : dstLane.y + dstLane.h - 3;
-  const channelY = side === 'top' ? geom.topChannelY : geom.bottomChannelY;
+  const topMin = Math.max(TOP + 22, (geom.contentTop || TOP + 34) - 11);
+  const topMax = (geom.contentTop || TOP + 34) - 3;
+  const channelY = side === 'top'
+    ? Math.min(topMax, topMin + Math.min(3, slot) * 4)
+    : geom.bottomChannelY + slot * 5;
   const gapRight = node => Math.min(geom.W - 2, node.x + node.w + geom.stageGap / 2);
   const gapLeft = node => Math.max(M + 1, node.x - geom.stageGap / 2);
   const srcGapX = gapRight(src);
@@ -1341,7 +1345,7 @@ function swimlaneEdgeTone(edge, backward) {
   return { color: 'rgba(105,215,205,0.82)', dash: false };
 }
 
-function addSwimlaneEdgeLabel(p, points, label, color) {
+function addSwimlaneEdgeLabel(p, points, label, color, nodeRects = [], placedTags = []) {
   if (!label) return;
   let bi = 0, best = -1, bestH = -1, biH = -1;
   for (let i = 0; i < points.length - 1; i++) {
@@ -1354,11 +1358,24 @@ function addSwimlaneEdgeLabel(p, points, label, color) {
   if (bestH >= 16 && biH >= 0) bi = biH;
   const a = points[bi], b = points[bi + 1];
   const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
-  const w = Math.min(66, Math.max(20, [...label].length * 8 + 10));
-  const h = 13;
-  const x = Math.max(M + 1, Math.min(p.width - M - w - 1, mx - w / 2));
-  const shortHorizontal = Math.abs(a[1] - b[1]) < 0.5 && Math.abs(a[0] - b[0]) < 34;
-  const y = shortHorizontal ? Math.max(TOP + 2, my - 44) : Math.max(TOP + 2, my - h / 2);
+  const w = Math.min(72, Math.max(22, [...label].length * 8 + 12));
+  const h = 14;
+  const clampX = x => Math.max(M + 1, Math.min(p.width - M - w - 1, x));
+  const clampY = y => Math.max(TOP + 26, y);
+  const candidates = [
+    { x: clampX(mx - w / 2), y: clampY(my - h - 3) },
+    { x: clampX(mx - w / 2), y: clampY(my + 3) },
+    { x: clampX(mx + 5), y: clampY(my - h / 2) },
+    { x: clampX(mx - w - 5), y: clampY(my - h / 2) },
+    { x: clampX(mx - w / 2), y: clampY(my - h - 16) },
+    { x: clampX(mx - w / 2), y: clampY(my + 17) }
+  ];
+  const overlaps = (r, box) => r.x < box.x + box.w + 2 && r.x + r.w + 2 > box.x && r.y < box.y + box.h + 2 && r.y + r.h + 2 > box.y;
+  let chosen = candidates.find(c => !nodeRects.some(r => overlaps({ ...c, w, h }, r)) && !placedTags.some(t => overlaps({ ...c, w, h }, t)))
+    || candidates.find(c => !nodeRects.some(r => overlaps({ ...c, w, h }, r)))
+    || candidates[0];
+  const { x, y } = chosen;
+  placedTags.push({ x, y, w, h });
   p.add({ type: 'tag', x, y, w, h, label, color, fill: 'rgba(4,15,28,0.94)', size: 7.0 }, { dur: 260, gap: 10 });
 }
 
@@ -1366,8 +1383,8 @@ function renderSwimlane(p, t, slots) {
   const W = p.width;
   const roles = (slots.roles || []).slice(0, 5);
   const phases = (slots.phases || []).slice(0, 4);
-  const items = (slots.items || []).slice(0, 8);
-  const edges = (slots.edges || []).slice(0, 14);
+  const items = (slots.items || []).slice(0, 10);
+  const edges = (slots.edges || []).slice(0, 16);
   if (!roles.length || !phases.length || !items.length) return;
 
   const roleW = 56;
@@ -1417,8 +1434,8 @@ function renderSwimlane(p, t, slots) {
     laneCursor += laneH + laneGap;
   });
   const lanesBottom = laneCursor - laneGap;
-  const topChannelY = contentTop - 7;
-  const bottomChannelY = lanesBottom + 10;
+  const topChannelY = contentTop - 11;
+  const bottomChannelY = lanesBottom + 9;
   const geom = { W, laneYs, stageGap, topChannelY, bottomChannelY, contentTop, lanesBottom };
   const nodeRects = [];
 
@@ -1467,9 +1484,11 @@ function renderSwimlane(p, t, slots) {
     }
   });
 
-  const bounds = { x0: M + 1, y0: TOP + 22, x1: W - 2, y1: bottomChannelY + 2 };
+  const bounds = { x0: M + 1, y0: TOP + 22, x1: W - 2, y1: bottomChannelY + 26 };
   const occupied = new Uint16Array(Math.ceil((bounds.x1 - bounds.x0) / 4 + 2) * Math.ceil((bounds.y1 - bounds.y0) / 4 + 2));
   const visitedIds = new Set();
+  let backwardSlot = 0;
+  const placedTags = [];
 
   edges.forEach((e) => {
     const a = positions[e.from], b = positions[e.to];
@@ -1478,7 +1497,7 @@ function renderSwimlane(p, t, slots) {
     const backward = b.ci < a.ci || (b.ci === a.ci && b.idx < a.idx);
     let pts = null;
     if (backward) {
-      pts = routeBackwardOrtho(a, b, geom);
+      pts = routeBackwardOrtho(a, b, geom, backwardSlot++);
     } else {
       const routed = routeForwardOrtho(a, b, nodeRects, bounds, occupied, stageGap);
       if (routed && routed.points && routed.points.length >= 2) pts = routed.points;
@@ -1494,7 +1513,7 @@ function renderSwimlane(p, t, slots) {
     }
     const style = swimlaneEdgeTone(e, backward);
     pathPart(p, pts, { arrow: true, color: style.color, dash: style.dash, gap: 26 });
-    if (e.label) addSwimlaneEdgeLabel(p, pts, String(e.label).slice(0, 10), style.color);
+    if (e.label) addSwimlaneEdgeLabel(p, pts, String(e.label).slice(0, 10), style.color, nodeRects, placedTags);
   });
 
   // Guarantee every node belongs to the flow: connect any isolated node to the nearest next node.

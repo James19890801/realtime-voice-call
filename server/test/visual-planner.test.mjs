@@ -464,3 +464,32 @@ test('technical detail questions such as Agent Harness never become Balanced Sco
   const named = await explicit({ question: '帮我用平衡计分卡画年度战略地图', answer: '财务、客户、内部流程、学习与成长四个层面。', explicitDraw: true });
   assert.ok(named && named.template === 'bsc_strategy_map');
 });
+
+
+test('ontology questions use concept maps and never user journey map', async () => {
+  for (const q of ['什么是本体论', '帮我讲讲本体论和知识图谱的区别', '本体论在AI里怎么用']) {
+    const intent = classifyVisualIntent(q);
+    assert.equal(intent.id, 'concept');
+    const ids = shortlistTemplates(q, '本体论研究概念、实体、属性与关系，是知识表示和语义网络的基础。').map(t => t.id);
+    assert.ok(ids.some(id => ['concept_map6', 'mind_right5', 'tree_root4', 'arch_layers4'].includes(id)));
+    assert.ok(!ids.includes('user_journey_map'));
+  }
+  const wrongJourney = {
+    template: 'user_journey_map', title: '用户旅程', kindLabel: '旅程图',
+    blocks: { stages: ['认知', '探索', '使用'], rows: { r0: ['了解', '尝试', '习惯'] } }
+  };
+  const planner = createVisualPlanner({ config: baseConfig, fetchImpl: mockFetch(wrongJourney) });
+  const scene = await planner({ question: '什么是本体论', answer: '本体论研究概念、实体、属性与关系，是知识表示的基础。' });
+  assert.ok(!scene || scene.template !== 'user_journey_map');
+
+  const earlyConcept = createVisualPlanner({
+    config: baseConfig,
+    fetchImpl: mockFetch({
+      action: 'new_topic', template: 'concept_map6', title: '本体论：世界构成研究', kindLabel: '概念',
+      items: [{ label: '存在' }, { label: '实体' }, { label: '属性' }, { label: '关系' }, { label: '知识表示' }, { label: '语义网络' }]
+    })
+  });
+  const early = await earlyConcept({ question: '什么是本体论', answer: '本体论是研究世界由什么构成' });
+  assert.ok(early);
+  assert.equal(early.template, 'concept_map6');
+});

@@ -137,6 +137,7 @@ export function shortlistTemplates(question, answer, knowledge = '', thread = ''
   const explicitFrameworkSource = [question, knowledge].filter(Boolean).join('\n');
   const allowedByIntent = t => {
     if (t.id === 'bsc_strategy_map' && t.id !== currentTemplate && !/(平衡计分卡|BSC|战略地图)/i.test(explicitFrameworkSource)) return false;
+    if (t.id === 'user_journey_map' && t.id !== currentTemplate && !/(用户旅程|客户旅程|体验旅程|体验地图|用户地图|服务旅程|旅程图|触点)/.test(explicitFrameworkSource)) return false;
     return t.id === currentTemplate || intent.allows(t);
   };
   const wantDetailed = DETAIL_CUES_RE.test(src);
@@ -217,7 +218,7 @@ export function shortlistTemplates(question, answer, knowledge = '', thread = ''
 const INTENT_DEFS = [
 {
     id: 'persona', label: '人员画像', preferred: ['persona_maturity_map'],
-    re: /画像|人员情况|人员背景|人物|团队成员|团队情况|成员背景|人才盘点|干系人|关键人物|关键推手|阻力人物|AI成熟度|AI认知|认知分布|人员成熟度|哪些人|谁比较|谁更|一号位|标杆客户|核心骨干|对接的有|不知道.{0,6}姓名|还没.{0,4}姓名|名片|匿名占位|补.{0,4}(名字|姓名)|名子补|角色.{0,4}(姓名|画像|背景|成熟度|分布)|对接.{0,6}(老板|领导|经理|负责人)/,
+    re: /画像|人员情况|人员背景|人物|团队成员|团队情况|成员背景|人才盘点|干系人|关键人物|关键推手|阻力人物|AI成熟度|AI认知|认知分布|人员成熟度|哪些人|谁比较|谁更|一号位|标杆客户|核心骨干|对接的有|不知道.{0,6}姓名|还没.{0,4}姓名|名片|匿名占位|补.{0,4}(名字|姓名)|名子补|角色.{0,4}(姓名|画像|背景|成熟度|分布)|对接.{0,6}(老板|领导|经理|负责人)|(我的|这些|哪些|各位)?(学员|学生).{0,8}(情况|画像|背景|名单|进展|成熟度|是谁|有哪些|谁)|学员有哪些|成员.{0,4}(画像|情况|名单)/,
     allows: t => t.id === 'persona_maturity_map'
   },
 {
@@ -244,7 +245,7 @@ const INTENT_DEFS = [
   },
 {
     id: 'concept', label: '技术概念/细节解析', preferred: ['concept_map6', 'ai_agent_architecture', 'mind_right5', 'arch_layers4'],
-    re: /(Agent\s*Harness|Agent\s*Runtime|Harness|智能体运行时|上下文工程|Context\s*Engineering|Agent\s*Loop|Agent\s*框架|智能体框架|工具调用|MCP|RAG|检索增强|LLM|大模型|提示词工程|Prompt\s*Engineering|微调|推理机制)/i,
+    re: /(Agent\s*Harness|Agent\s*Runtime|Harness|智能体运行时|上下文工程|Context\s*Engineering|Agent\s*Loop|Agent\s*框架|智能体框架|工具调用|MCP|RAG|检索增强|LLM|大模型|提示词工程|Prompt\s*Engineering|微调|推理机制|本体论|本体建模|知识本体|ontology|语义网络|知识表示|概念体系|实体关系)/i,
     allows: t => ['concept', 'mind_map', 'tree', 'hierarchy', 'architecture'].includes(t.family) || ['layered', 'tree'].includes(t.params?.layout) || ['concept_map6', 'mind_right5', 'arch_layers4', 'tree_root4', 'ai_agent_architecture', 'rag_pipeline', 'system_architecture', 'product_architecture', 'data_architecture', 'enterprise_architecture_4a'].includes(t.id),
     forbidFlow: true
   },
@@ -283,7 +284,7 @@ const INTENT_DEFS = [
 ];
 const DEFAULT_INTENT = {
   id: 'general', label: '通用概念/结构', preferred: ['concept_map6', 'mind_right5', 'arch_layers4', 'tree_root4'],
-  allows: () => true,
+  allows: t => !(t.params?.semantic && !['architecture'].includes(t.params?.category)),
   forbidFlow: false
 };
 
@@ -304,7 +305,7 @@ export function classifyVisualIntent(question = '', answer = '', knowledge = '')
     if (/(价值链|价值流|VSM)/i.test(q)) return pick('value');
     if (/(精益屋|丰田|TPS|PDCA|DMAIC|A3|5S|八大浪费|自働化|JIT)/i.test(q)) return pick('lean');
     if (/(4A|企业架构|系统架构|产品架构|数据架构|技术架构|Agent\s*架构|智能体架构|RAG[^。！？!?]{0,12}架构|平台[^。！？!?]{0,8}架构|架构(怎么|如何)?(分层|设计|拆)|怎么分层|系统组成|产品能力地图|能力地图|能力域|集成层)/i.test(q)) return pick('architecture');
-    const techConcept = /(Agent\s*Harness|Agent\s*Runtime|Harness|智能体运行时|上下文工程|Context\s*Engineering|Agent\s*Loop|Agent\s*框架|智能体框架|工具调用|\bMCP\b|\bRAG\b|检索增强|\bLLM\b|大模型|提示词工程|Prompt\s*Engineering|微调|推理机制)/i.test(q);
+    const techConcept = /(Agent\s*Harness|Agent\s*Runtime|Harness|智能体运行时|上下文工程|Context\s*Engineering|Agent\s*Loop|Agent\s*框架|智能体框架|工具调用|\bMCP\b|\bRAG\b|检索增强|\bLLM\b|大模型|提示词工程|Prompt\s*Engineering|微调|推理机制|本体论|本体建模|知识本体|ontology|语义网络|知识表示|概念体系|实体关系)/i.test(q);
     const explicitOtherFramework = /(矩阵|SWOT|BCG|波士顿|PESTEL|TOWS|安索夫|九宫格|四象限|优先级|对比|选型|路线图|里程碑|排期|甘特|画像|人员|旅程|价值链|价值流|VSM|精益|TPS|PDCA|DMAIC|A3|5S|蓝图|商业模式|画布|五力|蓝海|ERRC|组织变革|转型|推广|流程|步骤|SOP|审批|工单|泳道|跨部门|RACI|服务蓝图|CI\/CD|流水线)/i.test(q);
     if (techConcept && !explicitOtherFramework) return pick('concept');
     if (/(MECE|议题树|拆解树|问题树|鱼骨图|因果树)/.test(q)) return pick('tree');
@@ -354,8 +355,8 @@ export function buildPrompt(candidates, { explicitDraw = false, hasCurrentVisual
             : '【遵守当前画布】右侧是左侧回答的呈现，必须服从用户本轮意图：只有当用户明确要求展开/细化/补充结构，或本轮回答确实新增了与当前主题直接相关的关键结构时，才输出 action:"update" 或 "drilldown"；如果只是解释、追问、确认、闲聊、评论图表或补充一句背景，必须返回 {"action":"keep","template":"none"} 保留原图，禁止每轮自动重画/换模板。')
           : '【首次出图】画布为空：只画本轮主题的最大概念/一级骨架（3-4 个核心节点或 2-3 个主阶段），细节从简；内容不足就返回 {"action":"keep","template":"none"}，不要编造结构。';
   const detailRule = wantDetailed
-    ? '用户明确要求复杂/完整/丰满：可展开到 5-8 个节点，但仍只能使用回答/知识里明确出现的内容。'
-    : '一级骨架优先 3-4 个节点或 2-3 个主阶段，信息精炼，不主动展开细枝末节。';
+    ? '用户明确要求复杂/完整/丰满：展开到 6-9 个核心节点或 3-4 个阶段，每个节点尽量带 detail（10-30字）说明关键动作/事实；只有原文出现数字才写 metric；给出结论式 takeaway 与来源/口径 footnote，仍只能使用回答/知识里明确出现的内容。'
+    : '优先 4-6 个核心节点或 2-4 个主阶段，每个节点尽量带 detail（10-26字）说明关键动作/事实；只有原文出现数字才写 metric；给出结论式 takeaway 与来源/口径 footnote；内容确实不足才精简到 2-3 个，不要只给光秃秃的标题。';
   const intentRule = intent
     ? `【意图判型】本轮意图=${intent.label}。必须先按意图选图形类别，优先：${intent.preferred.join('、') || '对应类别模板'}；${intent.forbidFlow ? '禁止画流程图/泳道图（flow_*、flow_swimlane*、swimlane_*）' : '只有明确流程/步骤/SOP/审批/交接才用流程或泳道，不要什么都画流程图'}。${['concept', 'general'].includes(intent.id) ? '本轮是技术概念/细节讨论或一般性话题：用概念图谱/导图/分层结构呈现，禁止画泳道图/流程图，禁止套用平衡计分卡、战略屋、BCG、SWOT、PESTEL、波特五力等专业管理咨询框架，除非用户明确点名。' : ''}`
     : '';
@@ -366,18 +367,18 @@ export function buildPrompt(candidates, { explicitDraw = false, hasCurrentVisual
     modeRule,
     detailRule,
     currentSummary.trim(),
-    '【咨询级内容规范】title 是结论式行动标题（≤26字）；subtitle 写范围/口径（≤34字）；节点 label（3-8字）+ detail（6-24字，只能来自回答/知识）；metric 可选（数字必须原样来自原文，绝不编造）；takeaway 写关键结论或卡点（≤40字）；footnote 写来源/口径（≤32字）。',
+    '【咨询级内容规范】title 是结论式行动标题（≤26字）；subtitle 写范围/口径（≤34字）；节点 label（3-8字）+ detail（10-28字，说明关键动作/事实/机制，只能来自回答或知识）；metric 可选（数字必须原样来自原文，绝不编造）；takeaway 写关键结论或卡点（≤40字）；footnote 写来源/口径（≤32字）。让每张图有信息量、经典耐看：不能只放几个空标题；在原文有依据时补足角色、阶段、步骤说明、分支/回路、指标、结论与来源。',
     '【反编造/反占位】只输出回答、知识或用户话语中明确说到的业务步骤、角色、模块、数字和结论；禁止输出“落地要点/核心目标与范围/关键拆解/结合场景持续细化/正在梳理核心结构/待补充/示例内容”等占位或示例词；回答没提到的不补，内容不足就 action:"keep"。禁止把用户对画布、连线、系统或模型的吐槽/提问/命令（如“线乱七八糟”“重新理一下”“不扯虚的”）写进图的标题、节点、takeaway 或 footnote；图里只放业务事实内容。',
     '【人员画像规则】用户问人员情况/背景/团队/AI成熟度/干系人，或回答中出现具体人物及其背景：选 persona_maturity_map。people 只列问题/回答/知识中明确出现且描述了背景的人；name 可以留空（不要编造或根据姓名猜性别/年龄/性格），无姓名时用 role/tag 标识并保留 id；后续对话查到姓名时，把同一个人的 name 补上（沿用同一 id/role），系统会合并保留其他人。每人输出 {id, name, role, tag, avatar, maturity, contact}：maturity 只能取 待评估/探索/实践/引领（没提到填 待评估），contact 只能取 首次接触/接触中/长期合作（没提到填 首次接触），avatar 仅在用户明确说男/女时填 male/female，否则 neutral；role/tag 只写有依据内容。禁止输出关系连线，聚类由系统按坐标象限自动生成；没有具体人物或没有背景信息就 action:"keep" 或改用其他合适模板，不要硬造画像。',
     '【禁止什么都画流程图】只有明确的流程、步骤、SOP、审批流、工单、角色交接才选流程/泳道图；顶层设计、战略推广、组织变革、经营规划优先战略屋/战略地图/飞轮/路线图；人员用画像；系统/产品用架构；对比用矩阵；拆解用树/鱼骨；用户体验用旅程图；指标增长用指标/漏斗/北极星；价值链用价值链/价值流。选错类别视为错误。',
-    '【模板选择铁律】只有确实在画流程/角色协作/泳道图时才用流程或泳道：角色/部门/跨部门/审批/工单/服务流程选 swimlane_role，流程中把 Agent/智能体/数字员工作为参与角色时才选 swimlane_agent；讨论 Agent/Harness/大模型/RAG 等概念、细节或架构时禁止画泳道，改用概念图谱/导图/架构。禁止选择 flow_swimlane4/6 通用双泳道。只有用户或回答明确提到华为/IPD/L1-L4 才可用 huawei_process_architecture；明确提到 APQC/PCF/流程分类才可用 apqc_process_architecture；明确提到 BCG/波士顿矩阵/五力/精益屋/战略屋/价值链/价值流/用户旅程等才用对应语义框架，普通流程/架构不要硬套专业框架；未明确点名平衡计分卡/BSC/战略地图时禁止使用 bsc_strategy_map。',
-    '【流程图画法铁律】泳道图：①左侧角色泳道（2-5 个责任主体，不写动作；Agent 单独 type=agent），横向阶段列（2-4 个）按时间自左向右；②同角色跨阶段横向铺开，同角色同阶段不堆叠；③必须含 kind:start 与 kind:end、无孤立节点；④正向连线左进右出，禁止穿过活动/角色实体；⑤驳回/返工连到更早步骤，走全图上下通道；⑥决策节点分支必须有标签；⑦label 只写活动名，detail 写动作，禁止把备注塞进 label。',
+    '【模板选择铁律】只有确实在画流程/角色协作/泳道图时才用流程或泳道：角色/部门/跨部门/审批/工单/服务流程选 swimlane_role，流程中把 Agent/智能体/数字员工作为参与角色时才选 swimlane_agent；讨论 Agent/Harness/大模型/RAG 等概念、细节或架构时禁止画泳道，改用概念图谱/导图/架构。禁止选择 flow_swimlane4/6 通用双泳道。只有用户或回答明确提到华为/IPD/L1-L4 才可用 huawei_process_architecture；明确提到 APQC/PCF/流程分类才可用 apqc_process_architecture；明确提到 BCG/波士顿矩阵/五力/精益屋/战略屋/价值链/价值流/用户旅程等才用对应语义框架，普通流程/架构不要硬套专业框架；未明确点名平衡计分卡/BSC/战略地图时禁止使用 bsc_strategy_map；未明确提到用户旅程/客户旅程/体验地图/服务旅程/触点时禁止使用 user_journey_map。',
+    '【流程图画法铁律】泳道图：①左侧角色泳道（2-5 个责任主体，不写动作；Agent 单独 type=agent），横向阶段列（2-4 个）按时间自左向右；②同角色跨阶段横向铺开，同角色同阶段不堆叠；③必须含 kind:start 与 kind:end、无孤立节点；④正向连线左进右出，禁止穿过活动/角色实体；⑤驳回/返工连到更早步骤，走全图上下通道；⑥决策节点分支必须有标签；⑦label 只写活动名（3-8字），detail 写动作与关键信息（10-28字，泳道最多40字），禁止把备注塞进 label；⑧尽量给出 6-10 个关键活动、必要的分支与 1-2 条返工回路，让流程完整好看，但不要堆砌未说到的步骤。',
     '【聚焦拆解规则】drilldown 时只画 focus 指定环节的子流程：保持当前模板与主题，标题包含「<环节> · 环节拆解」，节点只来自本轮回答；泳道图沿用当前图谱的角色，不发明新角色；子图也要有开始/结束。',
     '【高管决策摘要】同时输出 executive：recommendation 一句可拍板建议（≤42字）；metrics 最多 3 个 {label,value}（数字必须原样出现在原文）；risks/actions 最多 3 条（≤22字）；没依据就空数组，绝不编造。',
     '【语义模板输出方式】按 hint 输出 blocks 或 roles/phases/items/edges；固定结构标签由系统锁定；普通模板 items 数量严格等于模板数量。',
     '严禁输出坐标；候选模板（id|名称|数量或语义标记|结构提示）：',
     lines,
-    '只输出严格 JSON：{"action":"new_topic|drilldown|update|keep","focus":"drilldown时的环节名","template":"模板id或none","title":"≤26字","kindLabel":"≤8字","subtitle":"≤34字","items":[{"id":"s1","role":"r1","stage":"p1","kind":"process","label":"3-8字","detail":"6-24字","metric":"可选"}],"roles":[{"id":"r1","label":"角色","type":"human|agent|system"}],"phases":[{"id":"p1","label":"阶段"}],"edges":[{"from":"s1","to":"s2","label":"可选"}],"blocks":{},"takeaway":"≤40字","footnote":"≤32字","executive":{"recommendation":"≤42字","metrics":[{"label":"≤8字","value":"≤10字"}],"risks":["≤22字"],"actions":["≤22字"]},"note":"可选"}。保留当前画布时只输出 {"action":"keep","template":"none"}。'
+    '只输出严格 JSON：{"action":"new_topic|drilldown|update|keep","focus":"drilldown时的环节名","template":"模板id或none","title":"≤26字","kindLabel":"≤8字","subtitle":"≤34字","items":[{"id":"s1","role":"r1","stage":"p1","kind":"process","label":"3-8字","detail":"10-28字","metric":"可选"}],"roles":[{"id":"r1","label":"角色","type":"human|agent|system"}],"phases":[{"id":"p1","label":"阶段"}],"edges":[{"from":"s1","to":"s2","label":"可选"}],"blocks":{},"takeaway":"≤40字","footnote":"≤32字","executive":{"recommendation":"≤42字","metrics":[{"label":"≤8字","value":"≤10字"}],"risks":["≤22字"],"actions":["≤22字"]},"note":"可选"}。保留当前画布时只输出 {"action":"keep","template":"none"}。'
   ].filter(Boolean).join('\n');
 }
 
@@ -492,14 +493,14 @@ function normalizeSwimlaneSemantic(t, parsed, source) {
     return phases.find(p => p.id === rawKey || p.label === rawKey) || phases.find(p => rawKey.includes(p.label) || p.label.includes(rawKey)) || null;
   };
   const items = [];
-  itemsRaw.slice(0, 8).forEach((raw, i) => {
+  itemsRaw.slice(0, 10).forEach((raw, i) => {
     const obj = raw && typeof raw === 'object' ? raw : { label: raw };
     const label = clean(obj.label || obj.title || obj.name, 12);
     if (!label) return;
     const role = findRole(obj.role || obj.roleLabel || obj.owner) || roles[Math.min(roles.length - 1, Math.floor(i * roles.length / Math.max(1, itemsRaw.length)))];
     const stage = findPhase(obj.stage || obj.stageLabel || obj.phase) || phases[Math.min(phases.length - 1, Math.floor(i * phases.length / Math.max(1, itemsRaw.length)))];
     const kind = ['start', 'end', 'decision', 'control', 'process'].includes(String(obj.kind || '').toLowerCase()) ? String(obj.kind).toLowerCase() : 'process';
-    const detail = clean(obj.detail || obj.sub || obj.desc || obj.note || '', 28);
+    const detail = clean(obj.detail || obj.sub || obj.desc || obj.note || '', 40);
     const metric = metricOf(obj, source);
     items.push({
       id: clean(obj.id, 16) || ('s' + (i + 1)),
@@ -519,7 +520,7 @@ function normalizeSwimlaneSemantic(t, parsed, source) {
     const to = idMap.get(clean(e.to ?? e.target, 24)) || (Number.isInteger(e.to) ? items[e.to]?.id : null);
     if (!from || !to || from === to) continue;
     edges.push({ from, to, label: clean(e.label || e.condition || '', 10), kind: clean(e.kind || '', 12) });
-    if (edges.length >= 14) break;
+    if (edges.length >= 16) break;
   }
   if (!edges.length) for (let i = 0; i < items.length - 1; i++) edges.push({ from: items[i].id, to: items[i + 1].id, label: '' });
   return { roles, phases, items, edges, variant };
@@ -974,7 +975,8 @@ export function normalizeTemplateScene(parsed, source, candidates = []) {
       derived: !grounded(label, source)
     });
   }
-  const groundedItems = items.filter(item => !item.derived);
+  const conceptualTemplate = ['concept', 'mind_map'].includes(t.family);
+  const groundedItems = conceptualTemplate ? items : items.filter(item => !item.derived);
   if (groundedItems.length < 2) return null;
   t = rematchTemplateForCount(t, groundedItems.length, candidates);
   if (!t) return null;
@@ -1476,6 +1478,10 @@ export function createVisualPlanner({ config = {}, logger = () => {}, fetchImpl 
         logger(JSON.stringify({ event: 'visual_template_guard', turn: String(turnId || '').slice(0, 12), template: scene.template, reason: 'framework_not_named' }));
         scene = null;
       }
+      if (scene && scene.template === 'user_journey_map' && !/(用户旅程|客户旅程|体验旅程|体验地图|用户地图|服务旅程|旅程图|触点)/.test([q, knowledgeText].join('\n'))) {
+        logger(JSON.stringify({ event: 'visual_template_guard', turn: String(turnId || '').slice(0, 12), template: scene.template, reason: 'journey_not_named' }));
+        scene = null;
+      }
       if (scene && !drilldown && !refineLayout && !(hasCurrent && scene.template === currentVisual?.template) && !intentAllowsTemplate(intent, scene.template)) {
         logger(JSON.stringify({ event: 'visual_intent_mismatch', turn: String(turnId || '').slice(0, 12), intent: intent.id, template: scene.template }));
         scene = null;
@@ -1505,7 +1511,10 @@ export function createVisualPlanner({ config = {}, logger = () => {}, fetchImpl 
           const rebuilt = rebuildFlowFromCurrent(currentVisual, source);
           if (rebuilt) return rebuilt;
         }
-        if (!scene) return hasCurrent ? keep('no_scene_keep_current') : null;
+        if (!scene) {
+          logger(JSON.stringify({ event: 'visual_plan_empty', turn: String(turnId || '').slice(0, 12), candidates: candidates.length, intent: intent.id, phase, ms: Date.now() - startedAt }));
+          return hasCurrent ? keep('no_scene_keep_current') : null;
+        }
         const action = topicSwitch || !hasCurrent || explicitTemplateChange
           ? 'new_topic'
           : (['update', 'new_topic'].includes(parsedAction) ? parsedAction : (isDraw ? 'update' : 'update'));

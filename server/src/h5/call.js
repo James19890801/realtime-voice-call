@@ -65,6 +65,29 @@
     taskCardsPeek: document.getElementById('taskCardsPeek'),
     taskCardCount: document.getElementById('taskCardCount'),
     taskCardPeekCount: document.getElementById('taskCardPeekCount'),
+    modeChatBtn: document.getElementById('modeChatBtn'),
+    modeListenBtn: document.getElementById('modeListenBtn'),
+    listenPanel: document.getElementById('listenPanel'),
+    listenDot: document.getElementById('listenDot'),
+    listenState: document.getElementById('listenState'),
+    listenCount: document.getElementById('listenCount'),
+    listenPauseBtn: document.getElementById('listenPauseBtn'),
+    listenFinishBtn: document.getElementById('listenFinishBtn'),
+    meetingPanel: document.getElementById('meetingPanel'),
+    meetingTopic: document.getElementById('meetingTopic'),
+    meetingMeta: document.getElementById('meetingMeta'),
+    meetingBody: document.getElementById('meetingBody'),
+    meetingCopyBtn: document.getElementById('meetingCopyBtn'),
+    meetingCloseBtn: document.getElementById('meetingCloseBtn'),
+    materialBar: document.getElementById('materialBar'),
+    materialAddBtn: document.getElementById('materialAddBtn'),
+    materialUrlToggle: document.getElementById('materialUrlToggle'),
+    materialInput: document.getElementById('materialInput'),
+    materialUrlRow: document.getElementById('materialUrlRow'),
+    materialUrlInput: document.getElementById('materialUrlInput'),
+    materialUrlSend: document.getElementById('materialUrlSend'),
+    materialChips: document.getElementById('materialChips'),
+    materialHint: document.getElementById('materialHint'),
     conceptMask: document.getElementById('conceptMask'),
     conceptSheet: document.getElementById('conceptSheet'),
     conceptTabs: document.getElementById('conceptTabs'),
@@ -117,6 +140,9 @@
     leftCollapsed: false, reactor: null, reactorStopped: false, updatedTimer: null,
     executive: null, execUserTouched: false, execAutoTimer: null, execCloseTimer: null, execCopyTimer: null,
     taskCards: [], taskCardsCollapsed: false, taskCardCopyTimers: new Map(),
+    callMode: 'chat', meetingPaused: false, meetingState: '', meetingSegmentCount: 0,
+    meetingSummary: null, meetingMarkdown: '', meetingCopyTimer: null,
+    materials: [], materialBusy: false,
     flashTimer: null, guideTimer: null, guideShown: false, copyTimer: null,
     seenConcepts: new Set(), viewedConcepts: new Set(), conceptMeta: {},
     turn: {
@@ -916,16 +942,20 @@
       return;
     }
     const startedAt = performance.now();
+    const total = Math.max(600, Math.min(plan.duration || 900, 1400));
+    const scale = total > 0 ? (plan.duration || 900) / total : 1;
     app.visualElapsed = 0;
     app.visualAnimating = true;
     const frame = (now) => {
       if (!app.visualPlan) return;
       const elapsed = now - startedAt;
-      app.visualElapsed = Math.min(elapsed, plan.duration);
+      app.visualElapsed = Math.min(plan.duration, elapsed * scale);
       drawScene();
-      if (elapsed < plan.duration) {
+      if (elapsed < total) {
         app.visualRaf = requestAnimationFrame(frame);
       } else {
+        app.visualElapsed = plan.duration;
+        drawScene();
         app.visualRaf = null;
         app.visualAnimating = false;
       }
@@ -1493,6 +1523,222 @@
     });
   }
 
+  // ---------- Listen / meeting minutes ----------
+  function updateListenUi() {
+    const isListen = app.callMode === 'listen';
+    if (els.modeChatBtn) {
+      els.modeChatBtn.classList.toggle('is-active', !isListen);
+      els.modeChatBtn.setAttribute('aria-pressed', String(!isListen));
+    }
+    if (els.modeListenBtn) {
+      els.modeListenBtn.classList.toggle('is-active', isListen);
+      els.modeListenBtn.setAttribute('aria-pressed', String(isListen));
+    }
+    if (els.listenPanel) els.listenPanel.hidden = !isListen;
+    if (els.startBtnText && !app.running) els.startBtnText.textContent = isListen ? '开始旁听' : '拨打小詹';
+    if (els.listenPauseBtn) els.listenPauseBtn.textContent = app.meetingPaused ? '继续' : '暂停';
+    if (els.listenState) {
+      if (app.meetingState === 'summarizing') els.listenState.textContent = '正在整理纪要…';
+      else if (app.meetingState === 'summary_ready') els.listenState.textContent = '纪要已生成';
+      else if (app.meetingState === 'paused' || app.meetingPaused) els.listenState.textContent = '已暂停';
+      else if (app.running) els.listenState.textContent = '旁听记录中';
+      else els.listenState.textContent = '准备旁听';
+    }
+    if (els.listenCount) els.listenCount.textContent = String(app.meetingSegmentCount || 0) + ' 段';
+    if (els.listenPanel) els.listenPanel.dataset.state = (app.meetingState === 'paused' || app.meetingPaused) ? 'paused' : (app.meetingState || 'recording');
+    if (els.listenFinishBtn) els.listenFinishBtn.disabled = !app.running || app.meetingState === 'summarizing';
+  }
+
+  function setCallMode(mode) {
+    const next = mode === 'listen' ? 'listen' : 'chat';
+    if (next === app.callMode) { updateListenUi(); return; }
+    app.callMode = next;
+    if (app.callMode === 'chat') app.meetingPaused = false;
+    updateListenUi();
+    if (app.ws && app.ws.readyState === WebSocket.OPEN) sendJson({ type: 'mode_set', mode: app.callMode });
+  }
+
+  function meetingSection(title, items, ordered = false) {
+    if (!Array.isArray(items) || !items.length) return null;
+    const section = document.createElement('section');
+    section.className = 'meeting-section';
+    const h4 = document.createElement('h4');
+    h4.textContent = title;
+    const list = document.createElement(ordered ? 'ol' : 'ul');
+    for (const item of items) {
+      const li = document.createElement('li');
+      li.textContent = item;
+      list.appendChild(li);
+    }
+    section.append(h4, list);
+    return section;
+  }
+
+  function renderMeetingSummary(message = {}) {
+    const minutes = message.minutes || {};
+    app.meetingSummary = minutes;
+    app.meetingMarkdown = String(message.markdown || '');
+    app.meetingState = 'summary_ready';
+    if (els.meetingTopic) els.meetingTopic.textContent = minutes.topic || '会议纪要';
+    if (els.meetingMeta) {
+      const parts = ['AI 生成', (message.segments || app.meetingSegmentCount || 0) + ' 段发言'];
+      if (message.degraded) parts.push('模型整理未完成，仅保留原话摘录');
+      els.meetingMeta.textContent = parts.join(' · ');
+    }
+    if (els.meetingBody) {
+      els.meetingBody.replaceChildren();
+      if (message.degraded) {
+        const p = document.createElement('div');
+        p.className = 'meeting-degraded';
+        p.textContent = '本次纪要未完成智能整理，仅保留旁听原话；可稍后重试或手动补充。';
+        els.meetingBody.appendChild(p);
+      }
+      const conclusions = meetingSection('核心结论', minutes.conclusions);
+      if (conclusions) els.meetingBody.appendChild(conclusions);
+      const todoList = Array.isArray(minutes.todos) ? minutes.todos.map(t => {
+        const meta = [t.owner, t.due].filter(Boolean).join(' · ');
+        return (t.item || String(t)) + (meta ? '（' + meta + '）' : '');
+      }) : [];
+      const todos = meetingSection('待办事项', todoList, true);
+      if (todos) els.meetingBody.appendChild(todos);
+      const risks = meetingSection('风险与卡点', minutes.risks);
+      if (risks) els.meetingBody.appendChild(risks);
+      const metrics = meetingSection('关键数字', (minutes.metrics || []).map(m => (m.label || '指标') + '：' + m.value));
+      if (metrics) els.meetingBody.appendChild(metrics);
+      if (Array.isArray(minutes.quotes) && minutes.quotes.length) {
+        const section = document.createElement('section');
+        section.className = 'meeting-section';
+        const h4 = document.createElement('h4');
+        h4.textContent = '原话摘录';
+        section.appendChild(h4);
+        for (const q of minutes.quotes) {
+          const p = document.createElement('div');
+          p.className = 'meeting-quote';
+          p.textContent = q;
+          section.appendChild(p);
+        }
+        els.meetingBody.appendChild(section);
+      }
+      if (!els.meetingBody.childElementCount) {
+        const empty = document.createElement('div');
+        empty.className = 'meeting-degraded';
+        empty.textContent = '本次旁听没有可整理的内容。';
+        els.meetingBody.appendChild(empty);
+      }
+    }
+    if (els.meetingPanel) els.meetingPanel.hidden = false;
+    updateListenUi();
+  }
+
+  async function copyMeetingMinutes() {
+    const text = app.meetingMarkdown || '';
+    if (!text) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); ok = true; }
+    } catch {}
+    if (!ok) {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text; area.setAttribute('readonly', ''); area.style.position = 'fixed'; area.style.opacity = '0';
+        document.body.appendChild(area); area.select(); ok = document.execCommand('copy'); area.remove();
+      } catch {}
+    }
+    if (els.meetingCopyBtn) {
+      els.meetingCopyBtn.textContent = ok ? '已复制' : '复制失败';
+      if (app.meetingCopyTimer) clearTimeout(app.meetingCopyTimer);
+      app.meetingCopyTimer = setTimeout(() => { app.meetingCopyTimer = null; if (els.meetingCopyBtn) els.meetingCopyBtn.textContent = '复制纪要'; }, 1500);
+    }
+  }
+
+  // ---------- Reference materials ----------
+  function setMaterialHint(text, isError = false) {
+    if (!els.materialHint) return;
+    els.materialHint.textContent = text;
+    els.materialHint.classList.toggle('is-error', !!isError);
+  }
+
+  function renderMaterials() {
+    if (!els.materialChips) return;
+    els.materialChips.replaceChildren();
+    const list = Array.isArray(app.materials) ? app.materials : [];
+    els.materialChips.hidden = !list.length;
+    for (const mat of list) {
+      const chip = document.createElement('div');
+      chip.className = 'material-chip';
+      chip.title = mat.preview || mat.name || '';
+      const b = document.createElement('b');
+      b.textContent = mat.kind === 'web' ? '网页' : '资料';
+      const name = document.createElement('span');
+      name.textContent = mat.name || '未命名资料';
+      const meta = document.createElement('em');
+      meta.textContent = (mat.pages || 1) + ' 段 · ' + Math.max(1, Math.round((mat.chars || 0) / 100) / 10) + 'k字';
+      chip.append(b, name, meta);
+      chip.addEventListener('click', () => setMaterialHint((mat.preview || mat.name || '').slice(0, 160)));
+      els.materialChips.appendChild(chip);
+    }
+  }
+
+  async function submitMaterial(payload) {
+    if (app.materialBusy) return;
+    if (!app.session?.token) { setMaterialHint('请先接通通话后再添加资料。', true); return; }
+    if (app.materials.length >= 5) { setMaterialHint('最多保留 5 份资料，请先开始新通话再添加。', true); return; }
+    app.materialBusy = true;
+    if (els.materialAddBtn) els.materialAddBtn.disabled = true;
+    if (els.materialUrlSend) els.materialUrlSend.disabled = true;
+    setMaterialHint(payload.type === 'url' ? '正在读取网页正文…' : '正在解析资料…');
+    try {
+      const response = await fetch('/voice-call/context', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: app.session.token, ...payload })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message || data.error || '资料读取失败');
+      const mat = data.material;
+      if (mat && !app.materials.some(m => m.id === mat.id)) app.materials.push(mat);
+      renderMaterials();
+      setMaterialHint((mat?.name || '资料') + ' 已就绪，可直接围绕它提问或画图。');
+    } catch (error) {
+      setMaterialHint(error?.message || '资料读取失败，请换一种格式或转成 PDF/文本。', true);
+    } finally {
+      app.materialBusy = false;
+      if (els.materialAddBtn) els.materialAddBtn.disabled = false;
+      if (els.materialUrlSend) els.materialUrlSend.disabled = false;
+    }
+  }
+
+  function materialFileData(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error(file.name + ' 读取失败'));
+      reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addMaterialFiles(files) {
+    const incoming = Array.from(files || []);
+    if (!incoming.length) return;
+    if (app.materials.length + incoming.length > 5) { setMaterialHint('最多保留 5 份资料。', true); return; }
+    for (const file of incoming) {
+      if (!file.size) { setMaterialHint(file.name + ' 是空文件。', true); continue; }
+      if (file.size > 8 * 1024 * 1024) { setMaterialHint(file.name + ' 超过 8MB 上限。', true); continue; }
+      try {
+        const data = await materialFileData(file);
+        await submitMaterial({ type: 'file', name: file.name, mime: file.type || '', data });
+      } catch (error) { setMaterialHint(error?.message || '文件读取失败', true); }
+    }
+  }
+
+  async function addMaterialUrl() {
+    const url = String(els.materialUrlInput?.value || '').trim();
+    if (!url) { setMaterialHint('请先粘贴网页链接。', true); return; }
+    await submitMaterial({ type: 'url', url });
+    if (els.materialUrlInput) els.materialUrlInput.value = '';
+    if (els.materialUrlRow) els.materialUrlRow.hidden = true;
+  }
+
   // ---------- Audio & call ----------
   function startCall() {
     if (app.running) return;
@@ -1510,6 +1756,16 @@
     if (app.execAutoTimer) { clearTimeout(app.execAutoTimer); app.execAutoTimer = null; }
     clearTaskCards();
     clearVisual();
+    app.meetingPaused = false;
+    app.meetingState = '';
+    app.meetingSegmentCount = 0;
+    app.meetingSummary = null;
+    app.meetingMarkdown = '';
+    app.materials = [];
+    renderMaterials();
+    setMaterialHint('支持 PDF/Word/PPT/Excel/文本/HTML 与公开网页，最多 5 份，单个 ≤8MB。');
+    if (els.meetingPanel) els.meetingPanel.hidden = true;
+    updateListenUi();
     app.reactorStopped = false;
     updateReactorPause();
     startDialTone();
@@ -1556,7 +1812,7 @@
         showError(error?.name === 'NotAllowedError' ? '需要麦克风权限才能通话，请在浏览器里允许麦克风。' : (error?.message || '无法开始通话，请稍后再试。'));
         setState('idle', '点击下方电话按钮，戴上耳机体验更自然，随时插话就能打断我。');
         els.startBtn.disabled = false;
-        els.startBtnText.textContent = '拨打小詹';
+        els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '拨打小詹';
         stopDialTone();
         cleanupMedia();
       }
@@ -1582,10 +1838,10 @@
         }
         if (mode === 'fresh') {
           finishReconnect('已重新连上，继续说。');
-          sendJson({ type: 'start', greet: false });
+          sendJson({ type: 'start', greet: false, mode: app.callMode });
           return;
         }
-        sendJson({ type: 'start', greet: true });
+        sendJson({ type: 'start', greet: app.callMode === 'chat', mode: app.callMode });
         startMicCapture();
         els.joinPanel.hidden = true;
         els.controls.hidden = false;
@@ -1593,7 +1849,8 @@
         startHeartbeat();
         setState('ready', '正在准备语音识别…');
         els.startBtn.disabled = false;
-        els.startBtnText.textContent = '拨打小詹';
+        els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '拨打小詹';
+        updateListenUi();
       };
       if (mode !== 'new') { finishOpen(); return; }
       const remaining = Math.max(0, DIAL_MIN_MS - (Date.now() - (app.dialStartedAt || Date.now())));
@@ -1759,13 +2016,42 @@
     switch (message.type) {
       case 'ready':
         if (els.joinPanel && !els.joinPanel.hidden) break;
-        setState('listening', '已经接通，直接说话就行；我说话时你可以随时插话。');
+        if (app.callMode === 'listen') setState('listening', '旁听记录中');
+        else setState('listening', '已经接通，直接说话就行；我说话时你可以随时插话。');
         break;
       case 'state':
-        if (message.state === 'thinking') setState('thinking', '小詹正在想，你随时可以打断。');
+        if (app.callMode === 'listen') setState(message.state || 'listening', message.hint || '旁听记录中');
+        else if (message.state === 'thinking') setState('thinking', '小詹正在想，你随时可以打断。');
         else if (message.state === 'speaking') setState('speaking', '小詹在说，直接开口就能打断。');
         else if (message.state === 'listening') setState('listening', '我在听，继续说。');
         else if (message.state === 'user_speaking') setState('listening', '我在听…');
+        break;
+      case 'mode_changed':
+        app.callMode = message.mode === 'listen' ? 'listen' : 'chat';
+        if (message.state) app.meetingState = message.state;
+        app.meetingPaused = message.state === 'paused';
+        updateListenUi();
+        break;
+      case 'meeting_state':
+        app.meetingState = message.state || '';
+        app.meetingPaused = message.state === 'paused';
+        if (Number.isFinite(Number(message.segments))) app.meetingSegmentCount = Number(message.segments);
+        updateListenUi();
+        if (message.state === 'summarizing') setState('thinking', '正在整理会议纪要…');
+        break;
+      case 'meeting_segment':
+        if (Number.isFinite(Number(message.seq))) app.meetingSegmentCount = Math.max(app.meetingSegmentCount, Number(message.seq));
+        updateListenUi();
+        break;
+      case 'meeting_summary':
+        renderMeetingSummary(message);
+        setState('listening', '纪要已生成');
+        break;
+      case 'material_ready':
+        if (message.material && !app.materials.some(m => m.id === message.material.id)) {
+          app.materials.push(message.material);
+          renderMaterials();
+        }
         break;
       case 'user_transcript_partial':
         setUserCaption(message.text || '', true);
@@ -2014,7 +2300,9 @@
     els.controls.hidden = true;
     els.joinPanel.hidden = false;
     els.startBtn.disabled = false;
-    els.startBtnText.textContent = '再打一次';
+    els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '再打一次';
+    app.meetingPaused = false;
+    updateListenUi();
     setTimeout(() => { app.stopping = false; }, 300);
   }
 
@@ -2026,6 +2314,31 @@
     }
     initCanvas();
     bindCanvasControls();
+    if (els.materialAddBtn) els.materialAddBtn.addEventListener('click', () => els.materialInput?.click());
+    if (els.materialInput) els.materialInput.addEventListener('change', () => { addMaterialFiles(els.materialInput.files); els.materialInput.value = ''; });
+    if (els.materialUrlToggle) els.materialUrlToggle.addEventListener('click', () => { if (els.materialUrlRow) els.materialUrlRow.hidden = !els.materialUrlRow.hidden; els.materialUrlInput?.focus(); });
+    if (els.materialUrlSend) els.materialUrlSend.addEventListener('click', addMaterialUrl);
+    if (els.materialUrlInput) els.materialUrlInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); addMaterialUrl(); } });
+    if (els.materialBar) els.materialBar.addEventListener('dragover', (event) => { if (event.dataTransfer?.types?.includes('Files')) event.preventDefault(); });
+    if (els.materialBar) els.materialBar.addEventListener('drop', (event) => { if (event.dataTransfer?.files?.length) { event.preventDefault(); addMaterialFiles(event.dataTransfer.files); } });
+    if (els.modeChatBtn) els.modeChatBtn.addEventListener('click', () => setCallMode('chat'));
+    if (els.modeListenBtn) els.modeListenBtn.addEventListener('click', () => setCallMode('listen'));
+    if (els.listenPauseBtn) els.listenPauseBtn.addEventListener('click', () => {
+      if (!app.running) return;
+      const action = app.meetingPaused ? 'resume' : 'pause';
+      app.meetingPaused = action === 'pause';
+      app.meetingState = app.meetingPaused ? 'paused' : 'recording';
+      sendJson({ type: 'listen_control', action });
+      updateListenUi();
+    });
+    if (els.listenFinishBtn) els.listenFinishBtn.addEventListener('click', () => {
+      if (!app.running || app.meetingState === 'summarizing') return;
+      app.meetingState = 'summarizing';
+      sendJson({ type: 'listen_control', action: 'finish' });
+      updateListenUi();
+    });
+    if (els.meetingCopyBtn) els.meetingCopyBtn.addEventListener('click', copyMeetingMinutes);
+    if (els.meetingCloseBtn) els.meetingCloseBtn.addEventListener('click', () => { if (els.meetingPanel) els.meetingPanel.hidden = true; });
     if (els.startBtn) els.startBtn.addEventListener('click', startCall);
     if (els.hangupBtn) els.hangupBtn.addEventListener('click', () => { sendJson({ type: 'stop' }); endCall('client_hangup'); });
     if (els.muteBtn) els.muteBtn.addEventListener('click', toggleMute);
@@ -2076,5 +2389,6 @@
       if (!document.hidden && app.reactor) app.reactor.resize();
     });
     window.addEventListener('beforeunload', () => { try { sendJson({ type: 'stop' }); app.ws?.close(); } catch {} });
+    updateListenUi();
   });
 })();

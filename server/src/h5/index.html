@@ -31,6 +31,11 @@
         </div>
       </header>
 
+      <nav class="mode-switch" aria-label="通话模式">
+        <button class="mode-btn is-active" id="modeChatBtn" type="button" aria-pressed="true">对话</button>
+        <button class="mode-btn" id="modeListenBtn" type="button" aria-pressed="false">旁听纪要</button>
+      </nav>
+
       <section class="stage">
         <div class="orb" id="orb" data-state="idle">
           <canvas id="reactorCanvas" aria-hidden="true"></canvas>
@@ -59,6 +64,20 @@
         </div>
       </section>
 
+      <section class="material-bar" id="materialBar" aria-label="参考资料">
+        <div class="material-tools">
+          <button class="material-tool" id="materialAddBtn" type="button">＋ 添加资料</button>
+          <button class="material-tool" id="materialUrlToggle" type="button">网页链接</button>
+          <input id="materialInput" type="file" hidden multiple accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.html,.htm">
+        </div>
+        <div class="material-url-row" id="materialUrlRow" hidden>
+          <input id="materialUrlInput" type="url" placeholder="粘贴公开网页链接" autocomplete="off">
+          <button id="materialUrlSend" type="button">读取</button>
+        </div>
+        <div class="material-chips" id="materialChips" hidden></div>
+        <p class="material-hint" id="materialHint">支持 PDF/Word/PPT/Excel/文本/HTML 与公开网页，最多 5 份，单个 ≤8MB。</p>
+      </section>
+
       <section class="join-panel" id="joinPanel">
         <div class="dial-wrap">
           <span class="dial-ring ring-a"></span>
@@ -72,6 +91,19 @@
         <div class="dial-caption" id="startBtnText">拨打小詹</div>
         <a class="hub-link" id="hubLink" hidden href="/">去 学习中心登录</a>
         <p class="error-text" id="errorText" role="alert"></p>
+      </section>
+
+      <section class="listen-panel" id="listenPanel" hidden>
+        <div class="listen-head">
+          <span class="listen-dot" id="listenDot"></span>
+          <span class="listen-state" id="listenState">准备旁听</span>
+          <span class="listen-count" id="listenCount">0 段</span>
+        </div>
+        <div class="listen-actions">
+          <button class="listen-btn" id="listenPauseBtn" type="button">暂停</button>
+          <button class="listen-btn primary" id="listenFinishBtn" type="button">结束成稿</button>
+        </div>
+        <p class="listen-hint">旁听时不语音回复，结束后整理会议纪要与图谱；请确认参会方知情。</p>
       </section>
 
       <section class="controls" id="controls" hidden>
@@ -179,6 +211,20 @@
       <button class="task-cards-peek" id="taskCardsPeek" type="button" hidden>
         <span class="tc-spark">✦</span> 办理结果 <span id="taskCardPeekCount">0</span>
       </button>
+      <aside class="meeting-panel" id="meetingPanel" hidden aria-label="会议纪要">
+        <header class="meeting-head">
+          <div class="meeting-head-copy">
+            <div class="meeting-kicker">会议纪要 · AI 生成</div>
+            <h3 id="meetingTopic">会议纪要</h3>
+            <div class="meeting-meta" id="meetingMeta"></div>
+          </div>
+          <div class="meeting-actions">
+            <button class="meeting-btn" id="meetingCopyBtn" type="button">复制纪要</button>
+            <button class="meeting-btn ghost" id="meetingCloseBtn" type="button">收起</button>
+          </div>
+        </header>
+        <div class="meeting-body" id="meetingBody"></div>
+      </aside>
 
       <div class="canvas-toolbar" role="toolbar" aria-label="画板控制">
         <span class="toolbar-code">画板</span>
