@@ -1,11 +1,11 @@
 # 实时语音通话（Jarvis 视觉分享版）· 打包与使用报告
 
 - 打包日期：2026-12-25
-- 分享压缩包：`voice-call-jarvis-share-20261224.zip`（1,854,721 字节，122 个文件）
-- 压缩包 SHA256：`6af79283e4b9217e1e85cd17e6d8be920c6b11e16c859280dbb0c019f1a8f3f3`
+- 分享压缩包：`voice-call-jarvis-share-20261224.zip`（1,857,870 字节，122 个文件）
+- 压缩包 SHA256：`0b6b17f116ee8945d05758795ac5dd801a79ed2911dd5cdd04a5733e046aad6f`
 - GitHub 仓库：https://github.com/James19890801/realtime-voice-call
-- GitHub 提交：`c0b116c`（main）· feat: richer diagrams, silent meeting minutes mode, and file/web materials
-- 生产基线 release：`8172690c11ef4b24993636c83285a981b8f6d85ddfee57b47e089d2d950cbfe1`
+- GitHub 提交：`fff00a2`（main）· feat: refine voice-call H5 interactions and fix asset cache/upload limits
+- 生产基线 release：`862286e75f2d1773e9b5d34e5e1efddf5dbb39a8fe54a6fa73db9d46be2fa936`
 - 自动化测试：分享包 `130/130` 通过；工作区服务端 `128/128` 通过
 - 协议：MIT（详见包内 LICENSE）
 
@@ -56,7 +56,8 @@ voice-call-jarvis/
 4. **静默旁听 / 会议纪要**：新增会议纪要整理器；Live/Cascade 支持模式切换、静默丢弃助手输出与工具调用、旁听分段、暂停/继续、结束成稿并出图；H5 增加模式切换、旁听控制与纪要面板；修复旁听状态下的工具调用/清空记录/异步结果串台问题。
 5. **资料投喂**：新增服务端资料读取（PDF 使用轻量 pdfjs；DOCX/PPTX/XLSX 纯 JS 解析；网页安全抓取）；新增会话资料接口与上下文注入；H5 增加添加资料/网页链接、chips、解析状态与错误提示。
 6. **回归测试**：图形意图 100 条继续全部通过；新增本体论/平衡计分卡、工具结果立即出图、流式出图重试、旁听模式（Live+Cascade）、会议纪要、资料读取/SSRF 等测试。
-7. **H5 交互重做与缓存修复**：对话/旁听改为右上角低干扰图标双切（hover 显示文字，触屏显示轻文字，选中青色高亮）；资料入口改为计时器下方圆形加号（仅接通后显示，带数量角标），点击打开居中弹窗/移动端底部抽屉，内分“上传文件/网页链接”，支持拖拽、已添加列表与状态；移除弹窗外的冗长说明；旁听控制压缩成紧凑一行并给“结束成稿”加二次确认。根因是 nginx 对静态资源设置一年 immutable 缓存，导致新 HTML 配旧 CSS/JS 看起来没样式且点不动；已给 index 资源加 `?v=20261225e`、nginx `/voice-call/` 改 no-cache，并把上传 body 上限从 1m 调到 14m（否则公网大资料会被 nginx 413）。
+7. **H5 交互重做与缓存修复**：对话/旁听改为右上角低干扰图标双切（hover 显示文字，触屏显示轻文字，选中青色高亮）；资料入口改为右上角同组回形针图标（悬停显示“添加资料”，数量角标，接通前可先暂存、接通后自动上传），点击打开居中弹窗/移动端底部抽屉，内分“上传文件/网页链接”，支持拖拽、已添加列表与状态；移除弹窗外冗长说明；旁听控制压缩成紧凑一行并给“结束成稿”加二次确认。根因是 nginx 对静态资源设置一年 immutable 缓存，导致新 HTML 配旧 CSS/JS 看起来没样式且点不动；已给 index 资源加 `?v=20261225f`、nginx `/voice-call/` 改 no-cache，并把上传 body 上限从 1m 调到 14m。
+8. **旁听边听边画**：旁听模式开始说话约 1-2 秒即启动首张图，之后约每 12 秒或有新内容时按节奏刷新；结束成稿再生成最终纪要与图谱。
 
 ---
 
@@ -97,7 +98,7 @@ cd server && VOICE_CALL_CONFIG=../config.json node src/server.mjs
 
 - **自动化测试**：工作区服务端 `128/128` 通过；分享包 `130/130` 通过；生产新 release 远端 `128/128` 通过。
 - **图形意图**：Antigravity 100 条用例继续全部通过；本体论实测 2.5 秒出 `concept_map6`；Agent Harness 细节/治理框架返回 `concept_map6` 或 `ai_agent_architecture`，不再出平衡计分卡或用户旅程。
-- **旁听模式（生产实测）**：旁听时二进制音频输出 0、助手文本 0；发言成功分段记录；结束时生成会议纪要与图谱（`concept_map6`），纪要只含真实转写内容。
+- **旁听模式（生产实测）**：旁听时二进制音频输出 0、助手文本 0；发言成功分段记录；结束前即按节奏生成首张图谱（preVisuals=1），结束时生成最终会议纪要与图谱（`concept_map6`），纪要只含真实转写内容。
 - **资料投喂（生产实测）**：上传 5 页 PDF（部门AI提效计划）返回 5 段/1355 字正文；读取公开网页成功；内网地址（127.0.0.1）被 400 拒绝。
 - **H5 Mock**：旁听模式、会议纪要面板、复制纪要、资料 chips、错误提示、桌面/手机无横向溢出；既有泳道/办理卡片/高管胶囊回归正常。
 - **生产发布**：release `00f5ad30...`；备份 `/var/backups/aipro-voice-call/20261225-batch2-materials/`（上一批备份 `20261225-batch1-rich-listen`）；公网健康 `ok:true, configured:true`；4 份公网 H5 资产 SHA256 与本地一致；正常/开场白真实语音 smoke 通过。

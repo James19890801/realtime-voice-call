@@ -79,7 +79,6 @@
     meetingBody: document.getElementById('meetingBody'),
     meetingCopyBtn: document.getElementById('meetingCopyBtn'),
     meetingCloseBtn: document.getElementById('meetingCloseBtn'),
-    materialAddWrap: document.getElementById('materialAddWrap'),
     materialAddBtn: document.getElementById('materialAddBtn'),
     materialCount: document.getElementById('materialCount'),
     materialModal: document.getElementById('materialModal'),
@@ -150,7 +149,7 @@
     taskCards: [], taskCardsCollapsed: false, taskCardCopyTimers: new Map(),
     callMode: 'chat', meetingPaused: false, meetingState: '', meetingSegmentCount: 0,
     meetingSummary: null, meetingMarkdown: '', meetingCopyTimer: null,
-    materials: [], materialBusy: false,
+    materials: [], pendingMaterials: [], materialBusy: false,
     flashTimer: null, guideTimer: null, guideShown: false, copyTimer: null,
     seenConcepts: new Set(), viewedConcepts: new Set(), conceptMeta: {},
     turn: {
@@ -1662,8 +1661,7 @@
 
   // ---------- Reference materials ----------
   function updateMaterialUi() {
-    if (els.materialAddWrap) els.materialAddWrap.hidden = !app.running;
-    const count = Array.isArray(app.materials) ? app.materials.length : 0;
+    const count = (Array.isArray(app.materials) ? app.materials.length : 0) + (Array.isArray(app.pendingMaterials) ? app.pendingMaterials.length : 0);
     if (els.materialCount) {
       els.materialCount.hidden = !count;
       els.materialCount.textContent = String(count);
@@ -1704,28 +1702,40 @@
     updateMaterialUi();
     if (!els.materialList) return;
     els.materialList.replaceChildren();
-    const list = Array.isArray(app.materials) ? app.materials : [];
+    const uploaded = (Array.isArray(app.materials) ? app.materials : []).map(m => ({ ...m, pending: false }));
+    const pending = (Array.isArray(app.pendingMaterials) ? app.pendingMaterials : []).map((m, i) => ({
+      id: 'pending_' + i, name: m.name || (m.url ? '网页链接' : '待添加资料'), kind: m.type === 'url' ? 'web' : 'file',
+      pages: 1, chars: 0, preview: m.url || '', pending: true
+    }));
+    const list = [...uploaded, ...pending];
     els.materialList.hidden = !list.length;
     for (const mat of list) {
       const chip = document.createElement('div');
-      chip.className = 'material-chip';
+      chip.className = 'material-chip' + (mat.pending ? ' is-pending' : '');
       chip.title = mat.preview || mat.name || '';
       const b = document.createElement('b');
       b.textContent = mat.kind === 'web' ? '网页' : '资料';
       const name = document.createElement('span');
       name.textContent = mat.name || '未命名资料';
       const meta = document.createElement('em');
-      meta.textContent = (mat.pages || 1) + ' 段 · ' + Math.max(1, Math.round((mat.chars || 0) / 100) / 10) + 'k字';
+      meta.textContent = mat.pending ? '待接通添加' : ((mat.pages || 1) + ' 段 · ' + Math.max(1, Math.round((mat.chars || 0) / 100) / 10) + 'k字');
       chip.append(b, name, meta);
-      chip.addEventListener('click', () => setMaterialHint((mat.preview || mat.name || '').slice(0, 160)));
+      chip.addEventListener('click', () => setMaterialHint(mat.pending ? '已暂存，接通通话后自动添加。' : (mat.preview || mat.name || '').slice(0, 160)));
       els.materialList.appendChild(chip);
     }
   }
 
   async function submitMaterial(payload) {
     if (app.materialBusy) return;
-    if (!app.session?.token) { setMaterialHint('请先接通通话后再添加资料。', true); return; }
-    if (app.materials.length >= 5) { setMaterialHint('最多保留 5 份资料，请开始新通话后再添加。', true); return; }
+    if (!app.session?.token) {
+      const total = (app.materials?.length || 0) + (app.pendingMaterials?.length || 0);
+      if (total >= 5) { setMaterialHint('最多保留 5 份资料。', true); return; }
+      app.pendingMaterials.push(payload);
+      renderMaterials();
+      setMaterialHint((payload.name || payload.url || '资料') + ' 已暂存，接通通话后自动添加。');
+      return;
+    }
+    if ((app.materials.length + (app.pendingMaterials?.length || 0)) >= 5) { setMaterialHint('最多保留 5 份资料，请开始新通话后再添加。', true); return; }
     app.materialBusy = true;
     if (els.materialAddBtn) els.materialAddBtn.disabled = true;
     if (els.materialUrlSend) els.materialUrlSend.disabled = true;
@@ -1763,7 +1773,7 @@
   async function addMaterialFiles(files) {
     const incoming = Array.from(files || []);
     if (!incoming.length) return;
-    if (app.materials.length + incoming.length > 5) { setMaterialHint('最多保留 5 份资料。', true); return; }
+    if (app.materials.length + (app.pendingMaterials?.length || 0) + incoming.length > 5) { setMaterialHint('最多保留 5 份资料。', true); return; }
     for (const file of incoming) {
       if (!file.size) { setMaterialHint(file.name + ' 是空文件。', true); continue; }
       if (file.size > 8 * 1024 * 1024) { setMaterialHint(file.name + ' 超过 8MB 上限。', true); continue; }
@@ -1779,6 +1789,16 @@
     if (!url) { setMaterialHint('请先粘贴网页链接。', true); return; }
     await submitMaterial({ type: 'url', url });
     if (els.materialUrlInput) els.materialUrlInput.value = '';
+  }
+
+  async function flushPendingMaterials() {
+    if (!app.session?.token) return;
+    while (app.pendingMaterials?.length && app.session?.token && !app.materialBusy) {
+      const payload = app.pendingMaterials.shift();
+      renderMaterials();
+      await submitMaterial(payload);
+    }
+    renderMaterials();
   }
 
   // ---------- Audio & call ----------
@@ -1807,7 +1827,6 @@
     renderMaterials();
     setMaterialHint('');
     closeMaterialModal();
-    if (els.materialAddWrap) els.materialAddWrap.hidden = true;
     if (els.meetingPanel) els.meetingPanel.hidden = true;
     updateListenUi();
     app.reactorStopped = false;
@@ -1857,7 +1876,6 @@
         setState('idle', '点击下方电话按钮，戴上耳机体验更自然，随时插话就能打断我。');
         els.startBtn.disabled = false;
         els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '拨打小詹';
-        if (els.materialAddWrap) els.materialAddWrap.hidden = true;
         closeMaterialModal();
         stopDialTone();
         cleanupMedia();
@@ -1896,8 +1914,8 @@
         setState('ready', '正在准备语音识别…');
         els.startBtn.disabled = false;
         els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '拨打小詹';
-        if (els.materialAddWrap) els.materialAddWrap.hidden = false;
         updateListenUi();
+        flushPendingMaterials();
       };
       if (mode !== 'new') { finishOpen(); return; }
       const remaining = Math.max(0, DIAL_MIN_MS - (Date.now() - (app.dialStartedAt || Date.now())));
@@ -2349,7 +2367,6 @@
     els.startBtn.disabled = false;
     els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '再打一次';
     app.meetingPaused = false;
-    if (els.materialAddWrap) els.materialAddWrap.hidden = true;
     closeMaterialModal();
     updateListenUi();
     setTimeout(() => { app.stopping = false; }, 300);

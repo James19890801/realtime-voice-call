@@ -135,6 +135,11 @@ export class VoiceCallLiveSession {
     this.meetingEpoch = 0;
     this.meetingSummaryBusy = false;
     this.materials = [];
+    this.listenVisualBusy = false;
+    this.listenVisualLastSuccessAt = 0;
+    this.listenVisualLastChars = 0;
+    this.listenVisualNextAllowedAt = 0;
+    this.listenVisualController = null;
   }
 
   async start() {
@@ -176,6 +181,9 @@ export class VoiceCallLiveSession {
     }, 15_000);
     idleTimer.unref?.();
     this.timers.push(idleTimer);
+    const listenVisualTimer = setInterval(() => this.maybePlanListenVisual(), 1000);
+    listenVisualTimer.unref?.();
+    this.timers.push(listenVisualTimer);
   }
 
   prefetchProfileContext() {
@@ -777,6 +785,7 @@ export class VoiceCallLiveSession {
     const now = this.now();
     this.lastActivityAt = now;
     if (now < this.suppressUserUntil) return;
+    if (this.callMode === 'listen' && this.meeting?.active && !this.meeting.paused && !this.meeting.firstSpeechAt) this.meeting.firstSpeechAt = now;
     this.user.text += delta;
     if (this.user.text.length > 1500) this.user.text = this.user.text.slice(-1500);
     if (this.discardOutput && !this.bargeUserSpoke) {
@@ -805,6 +814,7 @@ export class VoiceCallLiveSession {
       }
       const seq = this.meeting.segments.length + 1;
       const at = now;
+      if (!this.meeting.firstSpeechAt) this.meeting.firstSpeechAt = at;
       this.meeting.segments.push({ seq, at, text });
       this.lastActivityAt = at;
       this.sendJson({ type: 'user_transcript', text, final: true });
@@ -1443,9 +1453,66 @@ export class VoiceCallLiveSession {
     return summary;
   }
 
+  listenTranscriptText() {
+    const segs = (this.meeting?.segments || []).map(s => s.text).filter(Boolean);
+    const partial = String(this.user?.text || '').trim();
+    return [...segs.slice(-12), partial].filter(Boolean).join('；').slice(-1800);
+  }
+
+  maybePlanListenVisual() {
+    if (this.closed || this.callMode !== 'listen' || !this.meeting?.active || this.meeting.paused || this.meetingSummaryBusy) return;
+    if (this.listenVisualBusy || typeof this.config.planVisual !== 'function') return;
+    const now = this.now();
+    if (now < (this.listenVisualNextAllowedAt || 0)) return;
+    const transcript = this.listenTranscriptText();
+    if (!transcript || transcript.length < 6) return;
+    const first = !this.listenVisualLastSuccessAt;
+    const sinceFirst = this.meeting.firstSpeechAt ? now - this.meeting.firstSpeechAt : 0;
+    const sinceSuccess = this.listenVisualLastSuccessAt ? now - this.listenVisualLastSuccessAt : Infinity;
+    const newChars = transcript.length - (this.listenVisualLastChars || 0);
+    if (first) {
+      if (sinceFirst < 1200) return;
+    } else if (sinceSuccess < 12000 || newChars < 20) return;
+    this.listenVisualBusy = true;
+    this.listenVisualNextAllowedAt = now + 1500;
+    const epoch = this.meetingEpoch;
+    const controller = new AbortController();
+    this.listenVisualController = controller;
+    this.logger(JSON.stringify({ event: 'listen_visual_start', session: this.sessionId.slice(0, 12), chars: transcript.length, first }));
+    Promise.resolve().then(() => this.config.planVisual({
+      question: '正在进行的会议旁听：实时整理当前讨论议题的结构图，按最新发言持续更新，不要等会议结束',
+      answer: `会议当前讨论要点：${transcript}`,
+      knowledge: transcript,
+      currentVisual: this.currentVisual,
+      phase: 'final', explicitDraw: false, signal: controller.signal
+    })).then((visual) => {
+      if (this.listenVisualController === controller) this.listenVisualController = null;
+      this.listenVisualBusy = false;
+      if (this.closed || epoch !== this.meetingEpoch || this.callMode !== 'listen' || !this.meeting.active || this.meeting.paused) return;
+      if (!visual || (visual.kind === 'none' && !visual.clear)) {
+        this.listenVisualNextAllowedAt = this.now() + 2000;
+        return;
+      }
+      this.listenVisualLastSuccessAt = this.now();
+      this.listenVisualLastChars = transcript.length;
+      this.sendVisualPayload('listen_' + shortId('v'), visual);
+      this.logger(JSON.stringify({ event: 'listen_visual_sent', session: this.sessionId.slice(0, 12), template: visual.template || '', chars: transcript.length }));
+    }).catch(() => {
+      if (this.listenVisualController === controller) this.listenVisualController = null;
+      this.listenVisualBusy = false;
+      this.listenVisualNextAllowedAt = this.now() + 2000;
+    });
+  }
+
   resetMeeting(active = true) {
     this.meetingEpoch = (this.meetingEpoch || 0) + 1;
-    this.meeting = { active: !!active, paused: false, startedAt: this.now(), endedAt: 0, segments: [] };
+    try { this.listenVisualController?.abort(); } catch {}
+    this.listenVisualController = null;
+    this.listenVisualBusy = false;
+    this.listenVisualLastSuccessAt = 0;
+    this.listenVisualLastChars = 0;
+    this.listenVisualNextAllowedAt = 0;
+    this.meeting = { active: !!active, paused: false, startedAt: this.now(), endedAt: 0, segments: [], firstSpeechAt: 0 };
   }
 
   stopGreeting() {
@@ -1482,6 +1549,9 @@ export class VoiceCallLiveSession {
       this.logger(JSON.stringify({ event: 'meeting_mode_changed', session: this.sessionId.slice(0, 12), mode: 'listen', state }));
       return;
     }
+    try { this.listenVisualController?.abort(); } catch {}
+    this.listenVisualController = null;
+    this.listenVisualBusy = false;
     this.meeting.active = false;
     this.meeting.paused = false;
     this.callMode = 'chat';
@@ -1516,6 +1586,9 @@ export class VoiceCallLiveSession {
   async finishMeeting() {
     if (this.closed || this.meetingSummaryBusy) return;
     this.meetingSummaryBusy = true;
+    try { this.listenVisualController?.abort(); } catch {}
+    this.listenVisualController = null;
+    this.listenVisualBusy = false;
     const epoch = this.meetingEpoch;
     this.meeting.active = false;
     this.meeting.paused = false;
