@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>与小詹对话</title>
-  <link rel="stylesheet" href="./call.css">
+  <link rel="stylesheet" href="./call.css?v=20261225e">
 </head>
 <body>
   <main class="call-shell" id="callShell">
@@ -24,17 +24,24 @@
             <div class="brand-sub">AI流程解决方案顾问</div>
           </div>
         </div>
-        <div class="status-pill" id="statusPill" data-state="idle">
-          <span class="dot"></span>
-          <span class="status-code" id="statusCode">[待机]</span>
-          <span id="statusText">未开始</span>
+        <div class="topbar-right">
+          <div class="mode-switch" id="modeSwitch" role="tablist" aria-label="通话模式">
+            <button class="mode-btn is-active" id="modeChatBtn" type="button" aria-pressed="true" aria-label="对话" title="对话">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.4c-.6.5-1.3.1-1.3-.6V5.5Zm4 2.2a.8.8 0 0 0 0 1.6h8a.8.8 0 0 0 0-1.6H8Zm0 3.4a.8.8 0 0 0 0 1.6h5a.8.8 0 0 0 0-1.6H8Z"/></svg>
+              <span>对话</span>
+            </button>
+            <button class="mode-btn" id="modeListenBtn" type="button" aria-pressed="false" aria-label="旁听纪要" title="旁听纪要">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 4h8v2H8V4Zm-2 3h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm4 3v6l5-3-5-3Z"/></svg>
+              <span>旁听纪要</span>
+            </button>
+          </div>
+          <div class="status-pill" id="statusPill" data-state="idle">
+            <span class="dot"></span>
+            <span class="status-code" id="statusCode">[待机]</span>
+            <span id="statusText">未开始</span>
+          </div>
         </div>
       </header>
-
-      <nav class="mode-switch" aria-label="通话模式">
-        <button class="mode-btn is-active" id="modeChatBtn" type="button" aria-pressed="true">对话</button>
-        <button class="mode-btn" id="modeListenBtn" type="button" aria-pressed="false">旁听纪要</button>
-      </nav>
 
       <section class="stage">
         <div class="orb" id="orb" data-state="idle">
@@ -44,6 +51,12 @@
         <div class="timer-row">
           <span class="timer-prefix">通话</span>
           <span class="timer" id="timer">00:00</span>
+        </div>
+        <div class="material-add-wrap" id="materialAddWrap" hidden>
+          <button class="material-plus" id="materialAddBtn" type="button" aria-label="添加资料" title="添加资料">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5Z"/></svg>
+            <span class="material-count" id="materialCount" hidden>0</span>
+          </button>
         </div>
         <div class="hint" id="hint">点击下方电话按钮，戴上耳机体验更自然，随时插话就能打断我。</div>
       </section>
@@ -64,20 +77,6 @@
         </div>
       </section>
 
-      <section class="material-bar" id="materialBar" aria-label="参考资料">
-        <div class="material-tools">
-          <button class="material-tool" id="materialAddBtn" type="button">＋ 添加资料</button>
-          <button class="material-tool" id="materialUrlToggle" type="button">网页链接</button>
-          <input id="materialInput" type="file" hidden multiple accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.html,.htm">
-        </div>
-        <div class="material-url-row" id="materialUrlRow" hidden>
-          <input id="materialUrlInput" type="url" placeholder="粘贴公开网页链接" autocomplete="off">
-          <button id="materialUrlSend" type="button">读取</button>
-        </div>
-        <div class="material-chips" id="materialChips" hidden></div>
-        <p class="material-hint" id="materialHint">支持 PDF/Word/PPT/Excel/文本/HTML 与公开网页，最多 5 份，单个 ≤8MB。</p>
-      </section>
-
       <section class="join-panel" id="joinPanel">
         <div class="dial-wrap">
           <span class="dial-ring ring-a"></span>
@@ -93,7 +92,7 @@
         <p class="error-text" id="errorText" role="alert"></p>
       </section>
 
-      <section class="listen-panel" id="listenPanel" hidden>
+      <section class="listen-panel" id="listenPanel" hidden title="旁听时不语音回复，结束后生成会议纪要与图谱；请确认参会方知情">
         <div class="listen-head">
           <span class="listen-dot" id="listenDot"></span>
           <span class="listen-state" id="listenState">准备旁听</span>
@@ -101,9 +100,8 @@
         </div>
         <div class="listen-actions">
           <button class="listen-btn" id="listenPauseBtn" type="button">暂停</button>
-          <button class="listen-btn primary" id="listenFinishBtn" type="button">结束成稿</button>
+          <button class="listen-btn primary" id="listenFinishBtn" type="button" title="结束并生成会议纪要">结束成稿</button>
         </div>
-        <p class="listen-hint">旁听时不语音回复，结束后整理会议纪要与图谱；请确认参会方知情。</p>
       </section>
 
       <section class="controls" id="controls" hidden>
@@ -266,7 +264,39 @@
     </section>
   </div>
 
-  <script src="./holo-engine.js" defer></script>
-  <script src="./call.js" defer></script>
+  <div class="material-modal" id="materialModal" hidden role="dialog" aria-modal="true" aria-labelledby="materialModalTitle">
+    <div class="material-modal-card" id="materialModalCard">
+      <header class="material-modal-head">
+        <div>
+          <div class="material-modal-kicker">参考资料</div>
+          <h3 id="materialModalTitle">添加资料</h3>
+        </div>
+        <button class="material-modal-close" id="materialModalClose" type="button" aria-label="关闭">✕</button>
+      </header>
+      <div class="material-tabs" role="tablist">
+        <button class="material-tab is-active" id="materialTabFile" type="button">上传文件</button>
+        <button class="material-tab" id="materialTabUrl" type="button">网页链接</button>
+      </div>
+      <div class="material-pane" id="materialPaneFile">
+        <button class="material-drop" id="materialPickBtn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3l5 5h-3v6h-4V8H7l5-5ZM5 17h14v2H5v-2Z"/></svg>
+          <span>选择或拖入文件</span>
+          <em>PDF / Word / PPT / Excel / TXT / MD / HTML · 单个 ≤8MB</em>
+        </button>
+      </div>
+      <div class="material-pane" id="materialPaneUrl" hidden>
+        <div class="material-url-row" id="materialUrlRow">
+          <input id="materialUrlInput" type="url" placeholder="粘贴公开网页链接" autocomplete="off">
+          <button id="materialUrlSend" type="button">读取</button>
+        </div>
+        <p class="material-modal-note">只读取公开网页正文，不登录、不访问内网地址。</p>
+      </div>
+      <div class="material-list" id="materialList" hidden></div>
+      <p class="material-status" id="materialStatus" hidden></p>
+      <input id="materialInput" type="file" hidden multiple accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.html,.htm">
+    </div>
+  </div>
+  <script src="./holo-engine.js?v=20261225e" defer></script>
+  <script src="./call.js?v=20261225e" defer></script>
 </body>
 </html>

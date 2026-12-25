@@ -79,15 +79,23 @@
     meetingBody: document.getElementById('meetingBody'),
     meetingCopyBtn: document.getElementById('meetingCopyBtn'),
     meetingCloseBtn: document.getElementById('meetingCloseBtn'),
-    materialBar: document.getElementById('materialBar'),
+    materialAddWrap: document.getElementById('materialAddWrap'),
     materialAddBtn: document.getElementById('materialAddBtn'),
-    materialUrlToggle: document.getElementById('materialUrlToggle'),
+    materialCount: document.getElementById('materialCount'),
+    materialModal: document.getElementById('materialModal'),
+    materialModalCard: document.getElementById('materialModalCard'),
+    materialModalClose: document.getElementById('materialModalClose'),
+    materialTabFile: document.getElementById('materialTabFile'),
+    materialTabUrl: document.getElementById('materialTabUrl'),
+    materialPaneFile: document.getElementById('materialPaneFile'),
+    materialPaneUrl: document.getElementById('materialPaneUrl'),
+    materialPickBtn: document.getElementById('materialPickBtn'),
     materialInput: document.getElementById('materialInput'),
     materialUrlRow: document.getElementById('materialUrlRow'),
     materialUrlInput: document.getElementById('materialUrlInput'),
     materialUrlSend: document.getElementById('materialUrlSend'),
-    materialChips: document.getElementById('materialChips'),
-    materialHint: document.getElementById('materialHint'),
+    materialList: document.getElementById('materialList'),
+    materialStatus: document.getElementById('materialStatus'),
     conceptMask: document.getElementById('conceptMask'),
     conceptSheet: document.getElementById('conceptSheet'),
     conceptTabs: document.getElementById('conceptTabs'),
@@ -1534,7 +1542,7 @@
       els.modeListenBtn.classList.toggle('is-active', isListen);
       els.modeListenBtn.setAttribute('aria-pressed', String(isListen));
     }
-    if (els.listenPanel) els.listenPanel.hidden = !isListen;
+    if (els.listenPanel) els.listenPanel.hidden = !isListen || !app.running;
     if (els.startBtnText && !app.running) els.startBtnText.textContent = isListen ? '开始旁听' : '拨打小詹';
     if (els.listenPauseBtn) els.listenPauseBtn.textContent = app.meetingPaused ? '继续' : '暂停';
     if (els.listenState) {
@@ -1547,6 +1555,7 @@
     if (els.listenCount) els.listenCount.textContent = String(app.meetingSegmentCount || 0) + ' 段';
     if (els.listenPanel) els.listenPanel.dataset.state = (app.meetingState === 'paused' || app.meetingPaused) ? 'paused' : (app.meetingState || 'recording');
     if (els.listenFinishBtn) els.listenFinishBtn.disabled = !app.running || app.meetingState === 'summarizing';
+    updateMaterialUi();
   }
 
   function setCallMode(mode) {
@@ -1652,17 +1661,51 @@
   }
 
   // ---------- Reference materials ----------
+  function updateMaterialUi() {
+    if (els.materialAddWrap) els.materialAddWrap.hidden = !app.running;
+    const count = Array.isArray(app.materials) ? app.materials.length : 0;
+    if (els.materialCount) {
+      els.materialCount.hidden = !count;
+      els.materialCount.textContent = String(count);
+    }
+  }
+
   function setMaterialHint(text, isError = false) {
-    if (!els.materialHint) return;
-    els.materialHint.textContent = text;
-    els.materialHint.classList.toggle('is-error', !!isError);
+    if (!els.materialStatus) return;
+    const value = String(text || '').trim();
+    els.materialStatus.textContent = value;
+    els.materialStatus.hidden = !value;
+    els.materialStatus.classList.toggle('is-error', !!isError);
+  }
+
+  function setMaterialTab(tab) {
+    const isUrl = tab === 'url';
+    if (els.materialTabFile) els.materialTabFile.classList.toggle('is-active', !isUrl);
+    if (els.materialTabUrl) els.materialTabUrl.classList.toggle('is-active', isUrl);
+    if (els.materialPaneFile) els.materialPaneFile.hidden = isUrl;
+    if (els.materialPaneUrl) els.materialPaneUrl.hidden = !isUrl;
+  }
+
+  function openMaterialModal() {
+    if (!els.materialModal) return;
+    els.materialModal.hidden = false;
+    setMaterialTab('file');
+    setMaterialHint('');
+    renderMaterials();
+    if (els.materialUrlInput) els.materialUrlInput.value = '';
+    if (els.materialInput) els.materialInput.value = '';
+  }
+
+  function closeMaterialModal() {
+    if (els.materialModal) els.materialModal.hidden = true;
   }
 
   function renderMaterials() {
-    if (!els.materialChips) return;
-    els.materialChips.replaceChildren();
+    updateMaterialUi();
+    if (!els.materialList) return;
+    els.materialList.replaceChildren();
     const list = Array.isArray(app.materials) ? app.materials : [];
-    els.materialChips.hidden = !list.length;
+    els.materialList.hidden = !list.length;
     for (const mat of list) {
       const chip = document.createElement('div');
       chip.className = 'material-chip';
@@ -1675,14 +1718,14 @@
       meta.textContent = (mat.pages || 1) + ' 段 · ' + Math.max(1, Math.round((mat.chars || 0) / 100) / 10) + 'k字';
       chip.append(b, name, meta);
       chip.addEventListener('click', () => setMaterialHint((mat.preview || mat.name || '').slice(0, 160)));
-      els.materialChips.appendChild(chip);
+      els.materialList.appendChild(chip);
     }
   }
 
   async function submitMaterial(payload) {
     if (app.materialBusy) return;
     if (!app.session?.token) { setMaterialHint('请先接通通话后再添加资料。', true); return; }
-    if (app.materials.length >= 5) { setMaterialHint('最多保留 5 份资料，请先开始新通话再添加。', true); return; }
+    if (app.materials.length >= 5) { setMaterialHint('最多保留 5 份资料，请开始新通话后再添加。', true); return; }
     app.materialBusy = true;
     if (els.materialAddBtn) els.materialAddBtn.disabled = true;
     if (els.materialUrlSend) els.materialUrlSend.disabled = true;
@@ -1736,7 +1779,6 @@
     if (!url) { setMaterialHint('请先粘贴网页链接。', true); return; }
     await submitMaterial({ type: 'url', url });
     if (els.materialUrlInput) els.materialUrlInput.value = '';
-    if (els.materialUrlRow) els.materialUrlRow.hidden = true;
   }
 
   // ---------- Audio & call ----------
@@ -1763,7 +1805,9 @@
     app.meetingMarkdown = '';
     app.materials = [];
     renderMaterials();
-    setMaterialHint('支持 PDF/Word/PPT/Excel/文本/HTML 与公开网页，最多 5 份，单个 ≤8MB。');
+    setMaterialHint('');
+    closeMaterialModal();
+    if (els.materialAddWrap) els.materialAddWrap.hidden = true;
     if (els.meetingPanel) els.meetingPanel.hidden = true;
     updateListenUi();
     app.reactorStopped = false;
@@ -1813,6 +1857,8 @@
         setState('idle', '点击下方电话按钮，戴上耳机体验更自然，随时插话就能打断我。');
         els.startBtn.disabled = false;
         els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '拨打小詹';
+        if (els.materialAddWrap) els.materialAddWrap.hidden = true;
+        closeMaterialModal();
         stopDialTone();
         cleanupMedia();
       }
@@ -1850,6 +1896,7 @@
         setState('ready', '正在准备语音识别…');
         els.startBtn.disabled = false;
         els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '拨打小詹';
+        if (els.materialAddWrap) els.materialAddWrap.hidden = false;
         updateListenUi();
       };
       if (mode !== 'new') { finishOpen(); return; }
@@ -2302,6 +2349,8 @@
     els.startBtn.disabled = false;
     els.startBtnText.textContent = app.callMode === 'listen' ? '开始旁听' : '再打一次';
     app.meetingPaused = false;
+    if (els.materialAddWrap) els.materialAddWrap.hidden = true;
+    closeMaterialModal();
     updateListenUi();
     setTimeout(() => { app.stopping = false; }, 300);
   }
@@ -2314,13 +2363,18 @@
     }
     initCanvas();
     bindCanvasControls();
-    if (els.materialAddBtn) els.materialAddBtn.addEventListener('click', () => els.materialInput?.click());
+    if (els.materialAddBtn) els.materialAddBtn.addEventListener('click', openMaterialModal);
+    if (els.materialModalClose) els.materialModalClose.addEventListener('click', closeMaterialModal);
+    if (els.materialModal) els.materialModal.addEventListener('click', (event) => { if (event.target === els.materialModal) closeMaterialModal(); });
+    if (els.materialTabFile) els.materialTabFile.addEventListener('click', () => { setMaterialTab('file'); setMaterialHint(''); });
+    if (els.materialTabUrl) els.materialTabUrl.addEventListener('click', () => { setMaterialTab('url'); setMaterialHint(''); els.materialUrlInput?.focus(); });
+    if (els.materialPickBtn) els.materialPickBtn.addEventListener('click', () => els.materialInput?.click());
     if (els.materialInput) els.materialInput.addEventListener('change', () => { addMaterialFiles(els.materialInput.files); els.materialInput.value = ''; });
-    if (els.materialUrlToggle) els.materialUrlToggle.addEventListener('click', () => { if (els.materialUrlRow) els.materialUrlRow.hidden = !els.materialUrlRow.hidden; els.materialUrlInput?.focus(); });
     if (els.materialUrlSend) els.materialUrlSend.addEventListener('click', addMaterialUrl);
     if (els.materialUrlInput) els.materialUrlInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); addMaterialUrl(); } });
-    if (els.materialBar) els.materialBar.addEventListener('dragover', (event) => { if (event.dataTransfer?.types?.includes('Files')) event.preventDefault(); });
-    if (els.materialBar) els.materialBar.addEventListener('drop', (event) => { if (event.dataTransfer?.files?.length) { event.preventDefault(); addMaterialFiles(event.dataTransfer.files); } });
+    if (els.materialModalCard) els.materialModalCard.addEventListener('dragover', (event) => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); els.materialModalCard.classList.add('is-dragging'); } });
+    if (els.materialModalCard) els.materialModalCard.addEventListener('dragleave', () => els.materialModalCard.classList.remove('is-dragging'));
+    if (els.materialModalCard) els.materialModalCard.addEventListener('drop', (event) => { if (event.dataTransfer?.files?.length) { event.preventDefault(); els.materialModalCard.classList.remove('is-dragging'); setMaterialTab('file'); addMaterialFiles(event.dataTransfer.files); } });
     if (els.modeChatBtn) els.modeChatBtn.addEventListener('click', () => setCallMode('chat'));
     if (els.modeListenBtn) els.modeListenBtn.addEventListener('click', () => setCallMode('listen'));
     if (els.listenPauseBtn) els.listenPauseBtn.addEventListener('click', () => {
@@ -2331,8 +2385,25 @@
       sendJson({ type: 'listen_control', action });
       updateListenUi();
     });
+    function resetListenArm() {
+      if (app.listenFinishArmTimer) { clearTimeout(app.listenFinishArmTimer); app.listenFinishArmTimer = null; }
+      if (els.listenFinishBtn) {
+        els.listenFinishBtn.dataset.armed = '';
+        els.listenFinishBtn.classList.remove('is-armed');
+        els.listenFinishBtn.textContent = '结束成稿';
+      }
+    }
     if (els.listenFinishBtn) els.listenFinishBtn.addEventListener('click', () => {
       if (!app.running || app.meetingState === 'summarizing') return;
+      if (els.listenFinishBtn.dataset.armed !== '1') {
+        els.listenFinishBtn.dataset.armed = '1';
+        els.listenFinishBtn.classList.add('is-armed');
+        els.listenFinishBtn.textContent = '再点一次结束';
+        if (app.listenFinishArmTimer) clearTimeout(app.listenFinishArmTimer);
+        app.listenFinishArmTimer = setTimeout(resetListenArm, 3000);
+        return;
+      }
+      resetListenArm();
       app.meetingState = 'summarizing';
       sendJson({ type: 'listen_control', action: 'finish' });
       updateListenUi();
@@ -2382,7 +2453,9 @@
     if (els.conceptMask) els.conceptMask.addEventListener('click', (event) => { if (event.target === els.conceptMask) closeConcept(); });
     if (els.conceptSheet) els.conceptSheet.addEventListener('click', (event) => event.stopPropagation());
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && els.conceptMask && !els.conceptMask.hidden) closeConcept();
+      if (event.key !== 'Escape') return;
+      if (els.materialModal && !els.materialModal.hidden) { closeMaterialModal(); return; }
+      if (els.conceptMask && !els.conceptMask.hidden) closeConcept();
     });
     document.addEventListener('visibilitychange', () => {
       updateReactorPause();
