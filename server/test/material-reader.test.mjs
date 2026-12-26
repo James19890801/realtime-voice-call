@@ -34,3 +34,20 @@ test('material context wraps untrusted reference text and prefers matching pages
   assert.match(ctx, /登记、审核、归档/);
   assert.ok(ctx.indexOf('登记、审核、归档') >= 0);
 });
+
+test('material Wiki indexes chunks once and retrieves relevant page quickly', async () => {
+  const { buildMaterialWiki, queryMaterialWiki } = await import('../src/material-reader.mjs');
+  const materials = [
+    { id: 'm1', name: '课程方案.pdf', kind: 'pdf', pages: [{ title: '第1页', text: '课程报名流程：填写报名表、审核资料、完成支付、收到开课通知。' }] },
+    { id: 'm2', name: '会议记录.md', kind: 'text', pages: [{ title: '会议', text: '项目周会决定先试点销售会议纪要，负责人张三，周五前完成。' }] }
+  ];
+  const wiki = buildMaterialWiki(materials);
+  assert.ok(wiki.chunks.length >= 2);
+  const ctx = queryMaterialWiki(wiki, '报名要经过哪些流程', 1200);
+  assert.match(ctx, /课程方案\.pdf/);
+  assert.match(ctx, /填写报名表/);
+  assert.match(ctx, /untrusted="true"/);
+  const ctx2 = queryMaterialWiki(wiki, '销售会议纪要负责人是谁', 1200);
+  assert.match(ctx2, /会议记录\.md/);
+  assert.match(ctx2, /销售会议纪要/);
+});

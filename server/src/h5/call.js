@@ -1401,13 +1401,30 @@
     }
   }
 
+  function buildTopicStubPlan(raw) {
+    const title = String(raw.title || (raw.slots && raw.slots.title) || '新话题').slice(0, 28);
+    const subtitle = String(raw.subtitle || (raw.slots && raw.slots.subtitle) || '主题已锁定，正在按对话逐步细化').slice(0, 40);
+    return {
+      templateId: 'topic_stub', family: 'topic', width: VISUAL_STAGE_W, height: 196, duration: 760,
+      decor: [], slots: { title, subtitle },
+      parts: [
+        { type: 'card', x: 44, y: 44, w: 392, h: 108, r: 10, label: title, sub: subtitle, tone: 'teal', labelSize: 16, subSize: 8.5, align: 'center', index: null, t: 0, dur: 420 },
+        { type: 'text', x: 44, y: 18, w: 392, h: 14, text: '主题草图 · AI 生成', size: 8, weight: 600, color: '#35f0ff', align: 'center', t: 80, dur: 300 }
+      ]
+    };
+  }
+
   function applyVisualMessage(message) {
     const raw = message && message.visual;
     if (!raw || raw.kind === 'none' || raw.type === 'none') { clearVisual(); return; }
-    if (!raw.template || !window.HoloEngine || typeof window.HoloEngine.buildTemplatePlan !== 'function') return;
-    const slots = Object.assign({ kindLabel: raw.kindLabel || '', rich: raw.rich !== false }, raw.slots || {});
     let plan = null;
-    try { plan = window.HoloEngine.buildTemplatePlan(raw.template, slots, VISUAL_STAGE_W); } catch (e) { console.warn('visual plan failed', e); return; }
+    if (raw.kind === 'topic') {
+      plan = buildTopicStubPlan(raw);
+    } else {
+      if (!raw.template || !window.HoloEngine || typeof window.HoloEngine.buildTemplatePlan !== 'function') return;
+      const slots = Object.assign({ kindLabel: raw.kindLabel || '', rich: raw.rich !== false }, raw.slots || {});
+      try { plan = window.HoloEngine.buildTemplatePlan(raw.template, slots, VISUAL_STAGE_W); } catch (e) { console.warn('visual plan failed', e); return; }
+    }
     if (!plan || !plan.parts || !plan.parts.length) return;
     stopVisualAnimation();
     app.visualPlan = plan;

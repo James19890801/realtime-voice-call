@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { withConceptMetadata } from './glossary.mjs';
 import { sanitizeForSpeech } from './voice-profile.mjs';
 import { echoLikelihood } from './echo.mjs';
-import { getMaterialContext } from './material-reader.mjs';
+import { getMaterialContext, buildMaterialWiki, queryMaterialWiki } from './material-reader.mjs';
 import { isExplicitDrawRequest, isExplicitClearVisualRequest, isPureSmallTalk, isVisualBackRequest, isVisualTopicSwitch } from './visual-planner.mjs';
 import { sanitizePersonaForVoice, buildVoiceVisualRules, detectRedirectOrRefusal, VOICE_VISUAL_DIRECTIVE } from './voice-prompts.mjs';
 
@@ -78,7 +78,7 @@ export class VoiceCallLiveSession {
     this.history = [];
     this.transcript = [];
     this.assistant = null;
-    this.user = { text: '', timer: null };
+    this.user = { text: '', timer: null, stubSent: false };
     this.outputEndTimer = null;
     this.toolPending = 0;
     this.toolUsedThisTurn = false;
@@ -785,8 +785,18 @@ export class VoiceCallLiveSession {
     const now = this.now();
     this.lastActivityAt = now;
     if (now < this.suppressUserUntil) return;
-    if (this.callMode === 'listen' && this.meeting?.active && !this.meeting.paused && !this.meeting.firstSpeechAt) this.meeting.firstSpeechAt = now;
+    if (this.callMode === 'listen' && this.meeting?.active && !this.meeting.paused) {
+      if (!this.meeting.firstSpeechAt) this.meeting.firstSpeechAt = now;
+      if (!this.currentVisual && !this.meeting.stubSent && String(this.user.text + delta).trim().length >= 2) {
+        this.meeting.stubSent = true;
+        this.sendTopicStub(String(this.user.text + delta).trim());
+      }
+    }
     this.user.text += delta;
+    if (this.callMode !== 'listen' && !this.currentVisual && !this.user.stubSent && this.user.text.trim().length >= 2) {
+      this.user.stubSent = true;
+      this.sendTopicStub(this.user.text);
+    }
     if (this.user.text.length > 1500) this.user.text = this.user.text.slice(-1500);
     if (this.discardOutput && !this.bargeUserSpoke) {
       const candidate = sanitizeForSpeech(this.user.text);
@@ -804,7 +814,9 @@ export class VoiceCallLiveSession {
   finalizeUser() {
     if (this.user.timer) { clearTimeout(this.user.timer); this.user.timer = null; }
     const text = sanitizeForSpeech(this.user.text);
+    const hadStub = !!this.user.stubSent;
     this.user.text = '';
+    this.user.stubSent = false;
     if (!text) return;
     const now = this.now();
     if (this.callMode === 'listen') {
@@ -816,6 +828,7 @@ export class VoiceCallLiveSession {
       const at = now;
       if (!this.meeting.firstSpeechAt) this.meeting.firstSpeechAt = at;
       this.meeting.segments.push({ seq, at, text });
+      if (!this.currentVisual && !this.meeting.stubSent) { this.meeting.stubSent = true; this.sendTopicStub(text); }
       this.lastActivityAt = at;
       this.sendJson({ type: 'user_transcript', text, final: true });
       this.sendJson({ type: 'meeting_segment', seq, at, text, final: true });
@@ -853,11 +866,13 @@ export class VoiceCallLiveSession {
       this.currentVisual = null;
       this.currentVisualPayload = null;
       this.visualStack = [];
-      this.sendVisualPayload(shortId('vis'), { kind: 'none', explicit: true, clear: true, reason: 'topic_switch', source: 'model' });
-      this.logger(JSON.stringify({ event: 'live_visual_cleared_topic_switch', session: this.sessionId.slice(0, 12) }));
+      this.sendTopicStub(text);
+      this.logger(JSON.stringify({ event: 'live_visual_topic_switch_stub', session: this.sessionId.slice(0, 12) }));
       return;
     }
-    // Do not plan a diagram from user speech alone: wait for the assistant answer so the canvas follows what was actually said.
+    // Never leave the canvas blank while the conversation starts: paint a rough topic sketch from the user's words;
+    // the full planner replaces it as soon as the grounded diagram is ready.
+    if (!this.currentVisual && !hadStub) this.sendTopicStub(text);
   }
 
   onAssistantDelta(delta) {
@@ -1427,7 +1442,10 @@ export class VoiceCallLiveSession {
   }
 
   buildMaterialContext(query = '', limit = 3000) {
-    try { return getMaterialContext(this.materials || [], query, limit); } catch { return ''; }
+    try {
+      if (this.materialWiki) return queryMaterialWiki(this.materialWiki, query, limit);
+      return getMaterialContext(this.materials || [], query, limit);
+    } catch { return ''; }
   }
 
   addMaterial(material) {
@@ -1444,12 +1462,13 @@ export class VoiceCallLiveSession {
       addedAt: this.now()
     };
     this.materials.push(mat);
-    const summary = { id: mat.id, name: mat.name, kind: mat.kind, pages: mat.pages.length, chars: mat.chars, preview: mat.preview, titles: mat.pages.map(p => p.title).slice(0, 6) };
+    this.materialWiki = buildMaterialWiki(this.materials);
+    const summary = { id: mat.id, name: mat.name, kind: mat.kind, pages: mat.pages.length, chars: mat.chars, preview: mat.preview, titles: mat.pages.map(p => p.title).slice(0, 6), wikiChunks: this.materialWiki.chunks.length };
     this.sendJson({ type: 'material_ready', material: summary });
     if (this.upstreamReady && this.callMode !== 'listen') {
       try { this.sendUpstream({ type: 'session.update', event_id: shortId('evt_mat'), session: { instructions: this.buildInstructions() } }); } catch {}
     }
-    this.logger(JSON.stringify({ event: 'material_ready', session: this.sessionId.slice(0, 12), kind: mat.kind, pages: mat.pages.length, chars: mat.chars }));
+    this.logger(JSON.stringify({ event: 'material_ready', session: this.sessionId.slice(0, 12), kind: mat.kind, pages: mat.pages.length, chars: mat.chars, wikiChunks: this.materialWiki.chunks.length, wikiMs: this.materialWiki.buildMs }));
     return summary;
   }
 
@@ -1504,6 +1523,19 @@ export class VoiceCallLiveSession {
     });
   }
 
+  sendTopicStub(text) {
+    const raw = String(text || '').replace(/[\s，。！？；：、,.!?;:]+/g, ' ').trim();
+    if (!raw) return;
+    const topic = (raw.replace(/^(请|帮我|帮忙|麻烦|我们|来|想|聊聊|讲讲|说说|讨论一下|聊一下|聊一聊|画一下|画个|画一张|分析一下|解释一下|什么是|关于)+/, '').trim() || raw).slice(0, 26);
+    if (!topic) return;
+    const subtitle = '主题已锁定，正在按对话逐步细化';
+    this.sendJson({
+      type: 'visual_payload', turnId: 'stub_' + shortId('v'),
+      visual: { kind: 'topic', kindLabel: '主题草图', title: topic, subtitle, template: 'topic_stub', stub: true, source: 'model', slots: { title: topic, subtitle } }
+    });
+    this.logger(JSON.stringify({ event: 'visual_topic_stub', session: this.sessionId.slice(0, 12), chars: topic.length }));
+  }
+
   resetMeeting(active = true) {
     this.meetingEpoch = (this.meetingEpoch || 0) + 1;
     try { this.listenVisualController?.abort(); } catch {}
@@ -1512,7 +1544,7 @@ export class VoiceCallLiveSession {
     this.listenVisualLastSuccessAt = 0;
     this.listenVisualLastChars = 0;
     this.listenVisualNextAllowedAt = 0;
-    this.meeting = { active: !!active, paused: false, startedAt: this.now(), endedAt: 0, segments: [], firstSpeechAt: 0 };
+    this.meeting = { active: !!active, paused: false, startedAt: this.now(), endedAt: 0, segments: [], firstSpeechAt: 0, stubSent: false };
   }
 
   stopGreeting() {

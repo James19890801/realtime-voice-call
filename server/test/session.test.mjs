@@ -83,11 +83,12 @@ test('cascade starts visual planning during streaming answer and sends it while 
   assert.equal(planReq.phase, 'stream');
   assert.equal(qcaFinished, false);
   releasePlan({ kind: 'flow', kindLabel: '流程', title: '同步测试', template: 'flow_h4', slots: { title: '同步测试', items: [] } });
-  assert.equal(await waitFor(() => ws.json('visual_payload').length === 1, 500), true);
+  assert.equal(await waitFor(() => ws.json('visual_payload').some(v => v.visual.template === 'flow_h4'), 500), true);
   assert.equal(qcaFinished, false);
   assert.equal(await waitFor(() => ws.json('audio_end').length === 1, 1500), true);
   await sleep(120);
-  assert.equal(ws.json('visual_payload').length, 1);
+  assert.equal(ws.json('visual_payload').filter(v => v.visual.template === 'flow_h4').length, 1);
+  assert.ok(ws.json('visual_payload')[0].visual.kind === 'topic');
   session.close('test_done');
 });
 

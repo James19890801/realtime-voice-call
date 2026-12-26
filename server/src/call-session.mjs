@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { getMaterialContext } from './material-reader.mjs';
+import { getMaterialContext, buildMaterialWiki, queryMaterialWiki } from './material-reader.mjs';
 import { RealtimeAsr } from './asr.mjs';
 import { streamTts, abortError } from './tts.mjs';
 import {
@@ -419,7 +419,10 @@ export class VoiceCallSession {
   }
 
   buildMaterialContext(query = '', limit = 3000) {
-    try { return getMaterialContext(this.materials || [], query, limit); } catch { return ''; }
+    try {
+      if (this.materialWiki) return queryMaterialWiki(this.materialWiki, query, limit);
+      return getMaterialContext(this.materials || [], query, limit);
+    } catch { return ''; }
   }
 
   addMaterial(material) {
@@ -436,15 +439,29 @@ export class VoiceCallSession {
       addedAt: this.now()
     };
     this.materials.push(mat);
-    const summary = { id: mat.id, name: mat.name, kind: mat.kind, pages: mat.pages.length, chars: mat.chars, preview: mat.preview, titles: mat.pages.map(p => p.title).slice(0, 6) };
+    this.materialWiki = buildMaterialWiki(this.materials);
+    const summary = { id: mat.id, name: mat.name, kind: mat.kind, pages: mat.pages.length, chars: mat.chars, preview: mat.preview, titles: mat.pages.map(p => p.title).slice(0, 6), wikiChunks: this.materialWiki.chunks.length };
     this.sendJson({ type: 'material_ready', material: summary });
-    this.logger(JSON.stringify({ event: 'material_ready', session: this.sessionId.slice(0, 12), kind: mat.kind, pages: mat.pages.length, chars: mat.chars }));
+    this.logger(JSON.stringify({ event: 'material_ready', session: this.sessionId.slice(0, 12), kind: mat.kind, pages: mat.pages.length, chars: mat.chars, wikiChunks: this.materialWiki.chunks.length, wikiMs: this.materialWiki.buildMs }));
     return summary;
+  }
+
+  sendTopicStub(text) {
+    const raw = String(text || '').replace(/[\s，。！？；：、,.!?;:]+/g, ' ').trim();
+    if (!raw) return;
+    const topic = (raw.replace(/^(请|帮我|帮忙|麻烦|我们|来|想|聊聊|讲讲|说说|讨论一下|聊一下|聊一聊|画一下|画个|画一张|分析一下|解释一下|什么是|关于)+/, '').trim() || raw).slice(0, 26);
+    if (!topic) return;
+    const subtitle = '主题已锁定，正在按对话逐步细化';
+    this.sendJson({
+      type: 'visual_payload', turnId: 'stub_' + shortId('v'),
+      visual: { kind: 'topic', kindLabel: '主题草图', title: topic, subtitle, template: 'topic_stub', stub: true, source: 'model', slots: { title: topic, subtitle } }
+    });
+    this.logger(JSON.stringify({ event: 'visual_topic_stub', session: this.sessionId.slice(0, 12), chars: topic.length }));
   }
 
   resetMeeting(active = true) {
     this.meetingEpoch = (this.meetingEpoch || 0) + 1;
-    this.meeting = { active: !!active, paused: false, startedAt: this.now(), endedAt: 0, segments: [] };
+    this.meeting = { active: !!active, paused: false, startedAt: this.now(), endedAt: 0, segments: [], stubSent: false };
   }
 
   setMeetingMode(mode, { fresh = false } = {}) {
@@ -708,6 +725,7 @@ export class VoiceCallSession {
       const seq = this.meeting.segments.length + 1;
       const at = this.now();
       this.meeting.segments.push({ seq, at, text: value });
+      if (!this.currentVisual && !this.meeting.stubSent) { this.meeting.stubSent = true; this.sendTopicStub(value); }
       this.sendJson({ type: 'user_transcript', text: value, final: true });
       this.sendJson({ type: 'meeting_segment', seq, at, text: value, final: true });
       this.logger(JSON.stringify({ event: 'meeting_segment', session: this.sessionId.slice(0, 12), seq, chars: value.length }));
@@ -1128,8 +1146,15 @@ export class VoiceCallSession {
       this.restoreVisualParent();
       turn.visualSuppressed = true;
     } else if (this.currentVisual && isVisualTopicSwitch(userText, this.currentVisual)) {
-      this.clearVisual('topic_switch');
-      this.logger(JSON.stringify({ event: 'cascade_visual_cleared_topic_switch', session: this.sessionId.slice(0, 12) }));
+      try { this.visualController?.abort(); } catch {}
+      this.visualController = null;
+      this.currentVisual = null;
+      this.currentVisualPayload = null;
+      this.visualStack = [];
+      this.sendTopicStub(userText);
+      this.logger(JSON.stringify({ event: 'cascade_visual_topic_switch_stub', session: this.sessionId.slice(0, 12) }));
+    } else if (!this.currentVisual) {
+      this.sendTopicStub(userText);
     }
     try {
       const explicit = explicitLanguageRequest(userText);

@@ -67,9 +67,9 @@ test('listen mode records meeting segments silently and produces minutes plus vi
   const summary = client.json('meeting_summary')[0];
   assert.equal(summary.minutes.topic, '项目周会');
   assert.equal(summary.degraded, false);
-  assert.equal(await waitFor(() => client.json('visual_payload').length === 1, 1500), true);
+  assert.equal(await waitFor(() => client.json('visual_payload').some(v => v.visual.template === 'concept_map3'), 1500), true);
   assert.ok(visualCalls.length >= 1);
-  assert.equal(client.json('visual_payload')[0].visual.template, 'concept_map3');
+  assert.ok(client.json('visual_payload')[0].visual.kind === 'topic');
   session.close('test_done');
 });
 
@@ -106,6 +106,6 @@ test('cascade listen mode captures ASR segments silently and summarizes on finis
   session.onClientMessage(JSON.stringify({ type: 'listen_control', action: 'finish' }));
   assert.equal(await waitFor(() => ws.json('meeting_summary').length === 1, 1200), true);
   assert.equal(ws.json('meeting_summary')[0].minutes.topic, '旁听会');
-  assert.equal(await waitFor(() => ws.json('visual_payload').length === 1, 1200), true);
+  assert.equal(await waitFor(() => ws.json('visual_payload').some(v => v.visual.template === 'concept_map3'), 1200), true);
   session.close('test_done');
 });

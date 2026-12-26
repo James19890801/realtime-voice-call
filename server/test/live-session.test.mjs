@@ -599,13 +599,13 @@ test('visual drilldown stack restores parent on visual_back and clears on topic 
   assert.equal(session.visualStack.length, 0);
   assert.equal(session.currentVisual.title, '客户投诉处理流程');
 
-  // Switching to an unrelated topic clears the canvas immediately.
+  // Switching to an unrelated topic shows a rough topic sketch immediately instead of going blank.
   session.user.text = '我们换个话题，聊聊组织变革怎么落地。';
   session.finalizeUser();
-  const cleared = client.json('visual_payload').at(-1).visual;
-  assert.equal(cleared.kind, 'none');
-  assert.equal(cleared.clear, true);
-  assert.equal(cleared.reason, 'topic_switch');
+  const stub = client.json('visual_payload').at(-1).visual;
+  assert.equal(stub.kind, 'topic');
+  assert.equal(stub.stub, true);
+  assert.ok(stub.title.includes('组织变革'));
   assert.equal(session.currentVisual, null);
   assert.equal(session.visualStack.length, 0);
   session.close('test_done');
