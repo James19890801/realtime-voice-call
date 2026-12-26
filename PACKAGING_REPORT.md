@@ -1,11 +1,11 @@
 # 实时语音通话（Jarvis 视觉分享版）· 打包与使用报告
 
 - 打包日期：2026-12-25
-- 分享压缩包：`voice-call-jarvis-share-20261224.zip`（1,859,189 字节，122 个文件）
-- 压缩包 SHA256：`acb99f48cb02058d408317bfff41e2cce9ea6a7424f023e8b90cec24937c8872`
+- 分享压缩包：`voice-call-jarvis-share-20261224.zip`（1,862,427 字节，122 个文件）
+- 压缩包 SHA256：`ef6f3c3aacdb81ab64915b79e25347271dabbcd2d9605c3480eeb97f4913bde0`
 - GitHub 仓库：https://github.com/James19890801/realtime-voice-call
-- GitHub 提交：`fff4123`（main）· fix: live cadence charts in listen mode and top-right material icon
-- 生产基线 release：`df6eb8a13803ac3902945f0e79735c668042cd2026c291a0bf590cdf0e360fcd`
+- GitHub 提交：`d6b94cd`（main）· feat: non-blank topic sketch on chat start/switch and material Wiki indexing
+- 生产基线 release：`32a8880e2e89c2358a5eb5e64d693f0937460c5c732cff667d2d4b957bb930a6`
 - 自动化测试：分享包 `131/131` 通过；工作区服务端 `129/129` 通过
 - 协议：MIT（详见包内 LICENSE）
 
@@ -60,6 +60,7 @@ voice-call-jarvis/
 8. **旁听边听边画**：旁听模式开始说话约 1-2 秒即启动首张图，之后约每 12 秒或有新内容时按节奏刷新；结束成稿再生成最终纪要与图谱。
 9. **画布永不为空 & 主题草图**：对话一开始（或切换话题/旁听首句）立即绘制“主题草图 · AI 生成”卡片（含主题与“正在按对话逐步细化”），随后真实图谱到达直接替换；切换话题不再清空到空白；旁听开始说话立即出主题草图、约 1-2 秒启动首图并周期性刷新。
 10. **资料 Wiki 一体化**：资料上传时立即整份切块并建立会话资料 Wiki 索引（中文二元/三元词+英文词），每次问答仅做毫秒级检索并只注入 Top 命中片段（≤3000-3500字），材料解析速度不进入每轮问答路径；日志记录 wikiChunks/wikiMs。
+11. **右侧画板分栏可拖拽/可最大化**：桌面/横屏左栏与画板间增加 18px 透明热区可拖拽分隔条（悬停亮青、实时调整宽度、拖到最小阈值自动收起、双击复位、键盘左右键/Home/End/Enter 可调，宽度 localStorage 记忆）；右下角工具栏增加方形最大化/还原图标按钮，最大化后左栏 `inert+隐藏` 让画板全宽，画板左上角出现“对话”返回按钮可恢复上次宽度；窗口缩放自动夹紧，移动端隐藏手柄保持上下布局。Antigravity 评审提出的拖拽死区、指针捕获/禁选、rAF 节流、焦点/可访问性、热区、遮挡问题均已补修。
 
 ---
 

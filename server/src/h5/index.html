@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>与小詹对话</title>
-  <link rel="stylesheet" href="./call.css?v=20261225g">
+  <link rel="stylesheet" href="./call.css?v=20261225h">
 </head>
 <body>
   <main class="call-shell" id="callShell">
@@ -130,6 +130,8 @@
       </footer>
     </aside>
 
+    <div class="pane-resizer" id="paneResizer" role="separator" aria-orientation="vertical" aria-controls="leftPane" aria-label="调整对话栏宽度" title="拖动调整宽度，双击复位" tabindex="0"></div>
+
     <section class="canvas-pane" id="canvasPane" aria-label="AI 生成图解画板">
       <canvas id="holoCanvas" class="holo-canvas"></canvas>
       <div class="canvas-scan" id="canvasScan" aria-hidden="true"></div>
@@ -137,6 +139,11 @@
       <span class="canvas-corner tr"></span>
       <span class="canvas-corner bl"></span>
       <span class="canvas-corner br"></span>
+
+      <button class="restore-left-btn" id="restoreLeftBtn" type="button" aria-label="展开对话栏" title="展开对话栏">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 6l6 6-6 6-1.4-1.4L12.2 12 7.6 7.4 9 6Z"/></svg>
+        <span>对话</span>
+      </button>
 
       <div class="canvas-hud-top">
         <div class="canvas-badge">
@@ -226,7 +233,10 @@
 
       <div class="canvas-toolbar" role="toolbar" aria-label="画板控制">
         <span class="toolbar-code">画板</span>
-        <button id="collapseLeftBtn" type="button" title="收起/展开对话栏">收起对话</button>
+        <button id="maxCanvasBtn" class="canvas-max-btn" type="button" aria-label="最大化画板" title="最大化画板" aria-pressed="false">
+          <svg class="icon-expand" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 4h7v2H6v5H4V4Zm9 0h7v7h-2V6h-5V4ZM4 13h2v5h5v2H4v-7Zm14 0h2v7h-7v-2h5v-5Z"/></svg>
+          <svg class="icon-restore" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 4h2v7H4V9h5V4Zm4 0h2v5h5v2h-7V4ZM4 13h7v7H9v-5H4v-2Zm9 0h7v2h-5v5h-2v-7Z"/></svg>
+        </button>
         <span class="toolbar-sep"></span>
         <button id="zoomOutBtn" type="button" aria-label="缩小">−</button>
         <span id="zoomLabel" class="zoom-label">100%</span>
@@ -296,7 +306,7 @@
       <input id="materialInput" type="file" hidden multiple accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.html,.htm">
     </div>
   </div>
-  <script src="./holo-engine.js?v=20261225g" defer></script>
-  <script src="./call.js?v=20261225g" defer></script>
+  <script src="./holo-engine.js?v=20261225h" defer></script>
+  <script src="./call.js?v=20261225h" defer></script>
 </body>
 </html>

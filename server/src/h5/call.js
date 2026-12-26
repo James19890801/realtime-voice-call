@@ -53,7 +53,10 @@
     execActions: document.getElementById('execActions'),
     execSource: document.getElementById('execSource'),
     execBoundary: document.getElementById('execBoundary'),
-    collapseLeftBtn: document.getElementById('collapseLeftBtn'),
+    leftPane: document.getElementById('leftPane'),
+    paneResizer: document.getElementById('paneResizer'),
+    maxCanvasBtn: document.getElementById('maxCanvasBtn'),
+    restoreLeftBtn: document.getElementById('restoreLeftBtn'),
     zoomOutBtn: document.getElementById('zoomOutBtn'),
     zoomInBtn: document.getElementById('zoomInBtn'),
     fitBtn: document.getElementById('fitBtn'),
@@ -144,7 +147,7 @@
     ctx: null, viewW: 0, viewH: 0, dpr: 1,
     camera: { scale: 1, tx: 0, ty: 0 }, cameraTouched: false,
     pointers: new Map(), pinch: null, drag: null,
-    leftCollapsed: false, reactor: null, reactorStopped: false, updatedTimer: null,
+    leftCollapsed: false, leftWidth: null, lastLeftWidth: null, reactor: null, reactorStopped: false, updatedTimer: null,
     executive: null, execUserTouched: false, execAutoTimer: null, execCloseTimer: null, execCopyTimer: null,
     taskCards: [], taskCardsCollapsed: false, taskCardCopyTimers: new Map(),
     callMode: 'chat', meetingPaused: false, meetingState: '', meetingSegmentCount: 0,
@@ -1538,12 +1541,111 @@
     if (els.zoomInBtn) els.zoomInBtn.addEventListener('click', () => { zoomAt(1.22, app.viewW / 2, app.viewH / 2); drawScene(); });
     if (els.zoomOutBtn) els.zoomOutBtn.addEventListener('click', () => { zoomAt(1 / 1.22, app.viewW / 2, app.viewH / 2); drawScene(); });
     if (els.fitBtn) els.fitBtn.addEventListener('click', () => { fitCamera(); app.cameraTouched = false; drawScene(); });
-    if (els.collapseLeftBtn) els.collapseLeftBtn.addEventListener('click', () => {
-      app.leftCollapsed = els.shell.classList.toggle('left-collapsed');
-      els.collapseLeftBtn.textContent = app.leftCollapsed ? '展开对话' : '收起对话';
-      updateReactorPause();
-      setTimeout(() => resizeCanvas(), 120);
-      setTimeout(() => resizeCanvas(), 360);
+    bindPanelResize();
+  }
+
+  const LEFT_MIN = 300;
+  const LEFT_CANVAS_MIN = 360;
+  const leftDefaultWidth = () => clamp(Math.round(window.innerWidth * 0.26), 340, 384);
+  const leftMaxWidth = () => Math.max(LEFT_MIN, Math.min(Math.round(window.innerWidth * 0.58), window.innerWidth - LEFT_CANVAS_MIN));
+  function setLeftWidth(width, { persist = false } = {}) {
+    const w = Math.round(clamp(Number(width) || leftDefaultWidth(), LEFT_MIN, leftMaxWidth()));
+    app.leftWidth = w;
+    if (els.shell) els.shell.style.setProperty('--left-width', w + 'px');
+    if (els.paneResizer) {
+      els.paneResizer.setAttribute('aria-valuenow', String(w));
+      els.paneResizer.setAttribute('aria-valuemin', String(LEFT_MIN));
+      els.paneResizer.setAttribute('aria-valuemax', String(leftMaxWidth()));
+      els.paneResizer.setAttribute('aria-valuetext', '对话栏宽度 ' + w + ' 像素');
+    }
+    if (persist) { try { localStorage.setItem('voiceCallLeftWidth', String(w)); } catch {} }
+  }
+  function setLeftCollapsed(collapsed) {
+    const next = !!collapsed;
+    if (next && app.leftWidth) app.lastLeftWidth = app.leftWidth;
+    app.leftCollapsed = next;
+    if (els.shell) els.shell.classList.toggle('left-collapsed', next);
+    if (els.leftPane) {
+      if (next) { els.leftPane.setAttribute('inert', ''); els.leftPane.setAttribute('aria-hidden', 'true'); }
+      else { els.leftPane.removeAttribute('inert'); els.leftPane.removeAttribute('aria-hidden'); }
+    }
+    if (els.maxCanvasBtn) {
+      els.maxCanvasBtn.setAttribute('aria-pressed', String(next));
+      els.maxCanvasBtn.setAttribute('aria-label', next ? '还原分栏' : '最大化画板');
+      els.maxCanvasBtn.title = next ? '还原分栏' : '最大化画板';
+    }
+    if (!next) setLeftWidth(app.lastLeftWidth || app.leftWidth || leftDefaultWidth());
+    updateReactorPause();
+    requestAnimationFrame(() => resizeCanvas());
+    setTimeout(() => resizeCanvas(), 180);
+    setTimeout(() => resizeCanvas(), 380);
+  }
+  function bindPanelResize() {
+    if (els.paneResizer) {
+      try {
+        const saved = Number(localStorage.getItem('voiceCallLeftWidth'));
+        if (Number.isFinite(saved) && saved >= LEFT_MIN) setLeftWidth(saved);
+      } catch {}
+      let drag = null;
+      let dragRaf = null;
+      let pendingWidth = null;
+      const applyDragWidth = () => {
+        dragRaf = null;
+        if (pendingWidth != null) setLeftWidth(pendingWidth, { persist: true });
+        pendingWidth = null;
+      };
+      els.paneResizer.addEventListener('pointerdown', (event) => {
+        if (event.button !== undefined && event.button !== 0) return;
+        if (app.leftCollapsed) return;
+        event.preventDefault();
+        try { els.paneResizer.setPointerCapture(event.pointerId); } catch {}
+        drag = { id: event.pointerId, startX: event.clientX, startW: app.leftWidth || leftDefaultWidth() };
+        els.paneResizer.classList.add('is-dragging');
+        document.body.classList.add('resizing-pane');
+      });
+      els.paneResizer.addEventListener('pointermove', (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        const raw = drag.startW + (event.clientX - drag.startX);
+        if (raw < LEFT_MIN) {
+          drag = null;
+          pendingWidth = null;
+          if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = null; }
+          els.paneResizer.classList.remove('is-dragging');
+          document.body.classList.remove('resizing-pane');
+          setLeftCollapsed(true);
+          return;
+        }
+        pendingWidth = raw;
+        if (!dragRaf) dragRaf = requestAnimationFrame(applyDragWidth);
+      });
+      const endDrag = (event) => {
+        if (!drag || (event && event.pointerId !== drag.id)) return;
+        drag = null;
+        pendingWidth = null;
+        if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = null; }
+        els.paneResizer.classList.remove('is-dragging');
+        document.body.classList.remove('resizing-pane');
+        try { els.paneResizer.releasePointerCapture(event.pointerId); } catch {}
+        setLeftWidth(app.leftWidth || leftDefaultWidth(), { persist: true });
+      };
+      els.paneResizer.addEventListener('pointerup', endDrag);
+      els.paneResizer.addEventListener('pointercancel', endDrag);
+      els.paneResizer.addEventListener('dblclick', () => {
+        setLeftCollapsed(false);
+        setLeftWidth(leftDefaultWidth(), { persist: true });
+      });
+      els.paneResizer.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowLeft') { event.preventDefault(); setLeftWidth((app.leftWidth || leftDefaultWidth()) - 24, { persist: true }); }
+        else if (event.key === 'ArrowRight') { event.preventDefault(); setLeftWidth((app.leftWidth || leftDefaultWidth()) + 24, { persist: true }); }
+        else if (event.key === 'Home') { event.preventDefault(); setLeftWidth(LEFT_MIN, { persist: true }); }
+        else if (event.key === 'End') { event.preventDefault(); setLeftCollapsed(true); }
+        else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setLeftCollapsed(!app.leftCollapsed); }
+      });
+    }
+    if (els.maxCanvasBtn) els.maxCanvasBtn.addEventListener('click', () => setLeftCollapsed(!app.leftCollapsed));
+    if (els.restoreLeftBtn) els.restoreLeftBtn.addEventListener('click', () => setLeftCollapsed(false));
+    window.addEventListener('resize', () => {
+      if (!app.leftCollapsed) setLeftWidth(app.leftWidth || leftDefaultWidth(), { persist: true });
     });
   }
 
